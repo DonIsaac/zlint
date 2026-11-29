@@ -26,6 +26,7 @@ pub const Config = @import("Config.zig");
 
 pub const Linter = struct {
     rules: RuleSet = .{},
+    settings: Config.Settings = .{},
     gpa: Allocator,
     arena: ArenaAllocator,
     options: Options = .{},
@@ -47,6 +48,7 @@ pub const Linter = struct {
         try ruleset.loadRulesFromConfig(arena.allocator(), &config.config.rules);
         const linter = Linter{
             .rules = ruleset,
+            .settings = config.config.settings,
             .gpa = gpa,
             .arena = arena,
             .options = options,
@@ -91,6 +93,7 @@ pub const Linter = struct {
         defer ctx.deinit();
         ctx.fix = self.options.fix;
         ctx.suppressions = &suppressions;
+        ctx.is_test = self.settings.isTestFile(source.pathname);
         const nodes = ctx.semantic.nodes();
         assert(nodes.len < std.math.maxInt(u32));
 
