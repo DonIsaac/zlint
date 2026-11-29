@@ -122,10 +122,15 @@ fn isSnakeCase(name: []const u8) bool {
 
 fn isPascalCase(name: []const u8) bool {
     if (name.len == 0 or !std.ascii.isUpper(name[0])) return false;
+    var has_lower = false;
     for (name) |c| {
-        if (!std.ascii.isAlphanumeric(c)) return false;
+        if (std.ascii.isLower(c)) {
+            has_lower = true;
+        } else if (!std.ascii.isAlphanumeric(c)) {
+            return false;
+        }
     }
-    return true;
+    return name.len == 1 or has_lower;
 }
 
 pub fn rule(self: *FilenameConvention) Rule {
@@ -244,7 +249,9 @@ test "FilenameConvention: filename case classification" {
 
     try t.expect(isPascalCase("Foo"));
     try t.expect(isPascalCase("FooBar"));
-    try t.expect(isPascalCase("FOO"));
+    try t.expect(isPascalCase("T"));
+    try t.expect(!isPascalCase("FOO"));
+    try t.expect(!isPascalCase("F1"));
     try t.expect(!isPascalCase("foo"));
     try t.expect(!isPascalCase("fooBar"));
     try t.expect(!isPascalCase("Foo_Bar"));
