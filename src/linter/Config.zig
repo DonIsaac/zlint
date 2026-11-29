@@ -20,22 +20,10 @@ pub const Settings = struct {
 
     pub fn isTestFile(self: Settings, pathname: ?[]const u8) bool {
         const path = pathname orelse return false;
-        const separator = std.mem.lastIndexOfAny(u8, path, "/\\");
-        const basename = if (separator) |index| path[index + 1 ..] else path;
-
-        var matched = false;
-        for (self.test_file_patterns.patterns) |raw_pattern| {
-            var pattern = raw_pattern;
-            var negated = false;
-            while (pattern.len > 0 and pattern[0] == '!') {
-                negated = !negated;
-                pattern = pattern[1..];
-            }
-            if (glob.match(pattern, path) or glob.match(pattern, basename)) {
-                matched = !negated;
-            }
+        if (std.mem.lastIndexOfAny(u8, path, "/\\")) |separator| {
+            return self.test_file_patterns.matchesAny(&.{ path, path[separator + 1 ..] });
         }
-        return matched;
+        return self.test_file_patterns.matches(path);
     }
 
     pub fn jsonSchema(ctx: *Schema.Context) !Schema {

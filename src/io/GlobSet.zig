@@ -29,30 +29,49 @@ pub fn new(patterns: []const []const u8) GlobSet {
 
 /// Returns `true` if the last matching pattern in this set is positive.
 pub fn matches(self: GlobSet, path: []const u8) bool {
-    return if (self.has_negated)
-        self.matchesWithNegation(path)
-    else
-        self.matchesSimple(path);
+    return self.matchesAny(&.{path});
 }
 
-fn matchesSimple(self: GlobSet, path: []const u8) bool {
+/// Returns `true` if the last pattern matching any of these paths is positive.
+///
+/// Paths are considered alternative spellings of the same file (such as its
+/// full path and basename), not separate files. Pattern order is still
+/// respected across all alternatives.
+pub fn matchesAny(self: GlobSet, paths: []const []const u8) bool {
+    return if (self.has_negated)
+        self.matchesAnyWithNegation(paths)
+    else
+        self.matchesAnySimple(paths);
+}
+
+fn matchesAnySimple(self: GlobSet, paths: []const []const u8) bool {
     for (self.patterns) |pattern| {
-        if (matchOne(pattern, path)) {
-            return true;
+        for (paths) |path| {
+            if (matchOne(pattern, path)) {
+                return true;
+            }
         }
     }
     return false;
 }
 
-fn matchesWithNegation(self: GlobSet, path: []const u8) bool {
+fn matchesAnyWithNegation(self: GlobSet, paths: []const []const u8) bool {
     var matched = false;
     for (self.patterns) |pattern| {
         if (negatedPattern(pattern)) |positive_pattern| {
-            if (matchNegatedPatternBody(positive_pattern, path)) {
-                matched = false;
+            for (paths) |path| {
+                if (matchNegatedPatternBody(positive_pattern, path)) {
+                    matched = false;
+                    break;
+                }
             }
-        } else if (matchOne(pattern, path)) {
-            matched = true;
+        } else {
+            for (paths) |path| {
+                if (matchOne(pattern, path)) {
+                    matched = true;
+                    break;
+                }
+            }
         }
     }
     return matched;
@@ -279,6 +298,21 @@ test "negated pattern body treats additional leading bang literally" {
 
     try t.expect(!set.matches("!keep.zig"));
     try t.expect(set.matches("!other.zig"));
+}
+
+test "matchesAny treats paths as alternatives to one file" {
+    const set: GlobSet = .new(&[_]glob.Pattern{ "*_test.zig", "!src/foo_test.zig" });
+
+    try t.expect(set.matchesAny(&.{ "src/bar_test.zig", "bar_test.zig" }));
+    try t.expect(!set.matchesAny(&.{ "src/foo_test.zig", "foo_test.zig" }));
+    try t.expect(!set.matchesAny(&.{ "src/foo.zig", "foo.zig" }));
+
+    const positive_after_negation: GlobSet = .new(&[_]glob.Pattern{
+        "*_test.zig",
+        "!src/foo_test.zig",
+        "src/foo_test.zig",
+    });
+    try t.expect(positive_after_negation.matchesAny(&.{ "src/foo_test.zig", "foo_test.zig" }));
 }
 
 test "escaped leading bang remains literal" {
