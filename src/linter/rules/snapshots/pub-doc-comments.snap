@@ -1,0 +1,92 @@
+  𝙭 pub-doc-comments: Public function `foo` is missing documentation.
+   ╭─[pub-doc-comments.zig:1:8]
+ 1 │ pub fn foo() u32 { return 1; }
+   ·        ─┬─
+   ·         ╰── missing a `///` doc comment
+   ╰────
+  help: Add a `///` doc comment describing this public API.
+
+  𝙭 pub-doc-comments: Public function `foo` is missing documentation.
+   ╭─[pub-doc-comments.zig:2:8]
+ 1 │ // Returns one.
+ 2 │ pub fn foo() u32 { return 1; }
+   ·        ─┬─
+   ·         ╰── missing a `///` doc comment
+   ╰────
+  help: Add a `///` doc comment describing this public API.
+
+  𝙭 pub-doc-comments: Public function `foo` is missing documentation.
+   ╭─[pub-doc-comments.zig:2:8]
+ 1 │ //! A module doc comment.
+ 2 │ pub fn foo() u32 { return 1; }
+   ·        ─┬─
+   ·         ╰── missing a `///` doc comment
+   ╰────
+  help: Add a `///` doc comment describing this public API.
+
+  𝙭 pub-doc-comments: Public function `foo` is missing documentation.
+   ╭─[pub-doc-comments.zig:1:15]
+ 1 │ pub extern fn foo() void;
+   ·               ─┬─
+   ·                ╰── missing a `///` doc comment
+   ╰────
+  help: Add a `///` doc comment describing this public API.
+
+  𝙭 pub-doc-comments: Public function `foo` is missing documentation.
+   ╭─[pub-doc-comments.zig:1:15]
+ 1 │ pub inline fn foo() void {}
+   ·               ─┬─
+   ·                ╰── missing a `///` doc comment
+   ╰────
+  help: Add a `///` doc comment describing this public API.
+
+  𝙭 pub-doc-comments: Public struct `Foo` is missing documentation.
+   ╭─[pub-doc-comments.zig:1:11]
+ 1 │ pub const Foo = struct { bar: u32 };
+   ·           ─┬─
+   ·            ╰── missing a `///` doc comment
+   ╰────
+  help: Add a `///` doc comment describing this public API.
+
+  𝙭 pub-doc-comments: Public union `Foo` is missing documentation.
+   ╭─[pub-doc-comments.zig:1:11]
+ 1 │ pub const Foo = union { bar: u32 };
+   ·           ─┬─
+   ·            ╰── missing a `///` doc comment
+   ╰────
+  help: Add a `///` doc comment describing this public API.
+
+  𝙭 pub-doc-comments: Public enum `Foo` is missing documentation.
+   ╭─[pub-doc-comments.zig:1:11]
+ 1 │ pub const Foo = enum { bar };
+   ·           ─┬─
+   ·            ╰── missing a `///` doc comment
+   ╰────
+  help: Add a `///` doc comment describing this public API.
+
+  𝙭 pub-doc-comments: Public opaque `Foo` is missing documentation.
+   ╭─[pub-doc-comments.zig:1:11]
+ 1 │ pub const Foo = opaque {};
+   ·           ─┬─
+   ·            ╰── missing a `///` doc comment
+   ╰────
+  help: Add a `///` doc comment describing this public API.
+
+  𝙭 pub-doc-comments: Public struct `Foo` is missing documentation.
+   ╭─[pub-doc-comments.zig:1:11]
+ 1 │ pub const Foo: type = struct { bar: u32 };
+   ·           ─┬─
+   ·            ╰── missing a `///` doc comment
+   ╰────
+  help: Add a `///` doc comment describing this public API.
+
+  𝙭 pub-doc-comments: Public function `method` is missing documentation.
+   ╭─[pub-doc-comments.zig:2:10]
+ 1 │ const Private = struct {
+ 2 │   pub fn method() void {}
+   ·          ───┬───
+   ·             ╰── missing a `///` doc comment
+ 3 │ };
+   ╰────
+  help: Add a `///` doc comment describing this public API.
+
