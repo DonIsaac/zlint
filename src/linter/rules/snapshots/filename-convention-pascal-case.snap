@@ -1,0 +1,8 @@
+  𝙭 filename-convention: File 'Bar.zig' is a namespace-only file and should use snake_case
+
+  help: Rename the file to use snake_case.
+
+  𝙭 filename-convention: File 'Bar.zig' is a namespace-only file and should use snake_case
+
+  help: Rename the file to use snake_case.
+
