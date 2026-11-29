@@ -1,4 +1,5 @@
 rules: RulesConfig = .default,
+settings: Settings = .{},
 ignore: glob.GlobSet = default_ignore,
 
 const Config = @This();
@@ -8,6 +9,38 @@ const default_ignore: glob.GlobSet = .new(&[_]glob.Pattern{
     "**/zig-out", "**/zig-out/**",
     "**/zig-pkg", "**/zig-pkg/**",
 });
+
+const default_test_file_patterns: glob.GlobSet = .new(&[_]glob.Pattern{"*_test.zig"});
+
+pub const Settings = struct {
+    /// Files whose names match this set of glob patterns are considered test files.
+    /// This is used differently by different rules, but for the most part it is used
+    /// to skip reporting violations on test-only code.
+    test_file_patterns: glob.GlobSet = default_test_file_patterns,
+
+    pub fn isTestFile(self: Settings, pathname: ?[]const u8) bool {
+        const path = pathname orelse return false;
+        if (std.mem.lastIndexOfAny(u8, path, "/\\")) |separator| {
+            return self.test_file_patterns.matchesAny(&.{ path, path[separator + 1 ..] });
+        }
+        return self.test_file_patterns.matches(path);
+    }
+
+    pub fn jsonSchema(ctx: *Schema.Context) !Schema {
+        var schema = try ctx.genSchemaInner(Settings);
+        var patterns = schema.object.properties.getPtr("test_file_patterns").?;
+
+        var schema_default = try ctx.jsonArray(default_test_file_patterns.patterns.len);
+        for (default_test_file_patterns.patterns) |pattern| {
+            try schema_default.append(.{ .string = pattern });
+        }
+        var common = patterns.common();
+        common.default = .{ .array = schema_default };
+        common.description = "Files whose names match these glob patterns are considered test files. Patterns may match either the file's path or its basename.";
+
+        return schema;
+    }
+};
 
 pub const default: Config = .{
     .rules = .default,
@@ -44,6 +77,10 @@ pub fn jsonSchema(ctx: *Schema.Context) !Schema {
     var c = ignore.common();
     c.default = .{ .array = schemaDefault };
     c.description = "Files and folders to skip, as glob patterns. Patterns are anchored to your project root, so use a `**/` prefix to match at any depth and a `/**` suffix to skip a folder's contents.\n\n`.gitignore` entries are honored as well, and are translated to equivalent globs.\n\n`zig-out`, `vendor`, and `zig-pkg` are always ignored, as well as hidden folders.";
+
+    var settings = schema.object.properties.getPtr("settings").?;
+    settings.common().default = null;
+    settings.common().description = "Shared settings used by lint rules.";
 
     return schema;
 }
@@ -191,4 +228,36 @@ test "Config.jsonParse - omitted fields don't default to empty" {
         defer actual.deinit();
         try t.expectEqual(@as(usize, 0), actual.value.ignore.patterns.len);
     }
+}
+
+test "Config.jsonParse settings" {
+    {
+        var actual = try json.parseFromSlice(Config, t.allocator, "{}", .{});
+        defer actual.deinit();
+        try t.expectEqualDeep(
+            Config.default.settings.test_file_patterns.patterns,
+            actual.value.settings.test_file_patterns.patterns,
+        );
+        try t.expect(actual.value.settings.isTestFile("src/Foo_test.zig"));
+        try t.expect(!actual.value.settings.isTestFile("src/Foo.zig"));
+    }
+    {
+        var actual = try json.parseFromSlice(Config, t.allocator,
+            \\{ "settings": { "test_file_patterns": ["integration/**/*.zig", "*_spec.zig"] } }
+        , .{});
+        defer actual.deinit();
+        try t.expect(actual.value.settings.isTestFile("integration/foo.zig"));
+        try t.expect(actual.value.settings.isTestFile("src/foo_spec.zig"));
+        try t.expect(!actual.value.settings.isTestFile("src/foo_test.zig"));
+    }
+}
+
+test "Settings.isTestFile supports negated path patterns" {
+    const settings: Settings = .{
+        .test_file_patterns = .new(&[_][]const u8{ "*_test.zig", "!src/foo_test.zig" }),
+    };
+
+    try t.expect(settings.isTestFile("src/bar_test.zig"));
+    try t.expect(settings.isTestFile("foo_test.zig"));
+    try t.expect(!settings.isTestFile("src/foo_test.zig"));
 }

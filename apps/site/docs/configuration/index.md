@@ -34,6 +34,19 @@ Some rules accept configuration options. To pass them, provide an `[level, confi
 }
 ```
 
+### Shared Settings
+
+Rules that need to identify test files use `settings.test_file_patterns`. Patterns
+may match either a file's path or its basename. The default is `*_test.zig`.
+
+```json title="zlint.json"
+{
+  "settings": {
+    "test_file_patterns": ["*_test.zig", "test/**/*.zig"]
+  }
+}
+```
+
 ### Skipping Files
 
 To skip linting specific files or groups of files, use the `ignore` field.
