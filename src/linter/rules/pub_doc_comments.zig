@@ -242,6 +242,8 @@ test PubDocComments {
         "pub const Foo = enum { bar };",
         "pub const Foo = opaque {};",
         "pub const Foo: type = struct { bar: u32 };",
+        "pub const Foo = extern struct { bar: u32 };",
+        "pub const Foo = union(enum) { bar: u32 };",
         \\const Private = struct {
         \\  pub fn method() void {}
         \\};

@@ -80,6 +80,22 @@
    ╰────
   help: Add a `///` doc comment describing this public API.
 
+  𝙭 pub-doc-comments: Public struct `Foo` is missing documentation.
+   ╭─[pub-doc-comments.zig:1:11]
+ 1 │ pub const Foo = extern struct { bar: u32 };
+   ·           ─┬─
+   ·            ╰── missing a `///` doc comment
+   ╰────
+  help: Add a `///` doc comment describing this public API.
+
+  𝙭 pub-doc-comments: Public union `Foo` is missing documentation.
+   ╭─[pub-doc-comments.zig:1:11]
+ 1 │ pub const Foo = union(enum) { bar: u32 };
+   ·           ─┬─
+   ·            ╰── missing a `///` doc comment
+   ╰────
+  help: Add a `///` doc comment describing this public API.
+
   𝙭 pub-doc-comments: Public function `method` is missing documentation.
    ╭─[pub-doc-comments.zig:2:10]
  1 │ const Private = struct {
