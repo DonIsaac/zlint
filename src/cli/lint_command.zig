@@ -61,9 +61,16 @@ fn lintToFile(alloc: Allocator, io: std.Io, environ: std.process.Environ, option
 
     var config = resolve_config: {
         var diagnostic: ?Error = null;
-        const c = lint_config.getLintConfig(&arena, io, options.config, alloc, &diagnostic) catch {
+        var c = lint_config.getLintConfig(&arena, io, options.config, alloc, &diagnostic) catch {
             var reported: [1]Error = .{
                 diagnostic orelse Error.newStatic("Failed to load zlint configuration."),
+            };
+            try reporter.reportErrorSlice(alloc, &reported);
+            return 1;
+        };
+        lint_config.applyRuleSeverityOverrides(&c, options.severity_overrides.items, alloc, &diagnostic) catch {
+            var reported: [1]Error = .{
+                diagnostic orelse Error.newStatic("Failed to apply rule severity overrides."),
             };
             try reporter.reportErrorSlice(alloc, &reported);
             return 1;

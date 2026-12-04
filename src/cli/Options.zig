@@ -36,8 +36,15 @@ fix_dangerously: bool = false,
 /// By default, ZLint walks up your directory tree from your cwd and looks for a
 /// `zlint.json` file.
 config: ?[]const u8 = null,
+/// Ordered rule severity overrides passed with `-A`, `-W`, or `-D`.
+severity_overrides: std.ArrayList(SeverityOverride) = .empty,
 /// Positional arguments
 args: std.ArrayList([]const u8) = .empty,
+
+pub const SeverityOverride = struct {
+    severity: Error.Severity,
+    target: []const u8,
+};
 
 /// Arg iterators on these platforms free their strings on `deinit`.
 const needs_copy = util.IS_WINDOWS or (builtin.os.tag == .wasi and !builtin.link_libc);
@@ -52,6 +59,9 @@ const help =
     \\
     \\Options:
     \\-c, --config <path> ZLint json configuration file. Overrides searching behavior
+    \\-A, --allow <target> Disable a rule or category; 'all' excludes nursery rules
+    \\-W, --warn <target>  Enable a rule or category at warning severity
+    \\-D, --deny <target>  Enable a rule or category at error severity
     \\--print-ast <file>  Parse a file and print its AST as JSON
     \\--print-cfg <file>  Analyze a file and print its control flow graph as Graphviz DOT
     \\--cfg-decls         Include top-level decl initializers in --print-cfg output
@@ -96,7 +106,32 @@ fn parse(alloc: Allocator, io: std.Io, args_iter: anytype, err: ?*Error) ParseEr
             try opts.args.append(alloc, owned);
             continue;
         }
-        if (eq(arg, "--fix")) {
+        const override_severity: ?Error.Severity = if (eq(arg, "-A") or eq(arg, "--allow"))
+            .off
+        else if (eq(arg, "-W") or eq(arg, "--warn"))
+            .warning
+        else if (eq(arg, "-D") or eq(arg, "--deny"))
+            .err
+        else
+            null;
+
+        if (override_severity) |severity| {
+            const target = argv.next() orelse {
+                if (err) |e| {
+                    e.* = Error.fmt(alloc, "{s} requires a rule or category target.", .{arg}) catch @panic("OOM");
+                }
+                return error.InvalidArg;
+            };
+            if (target.len == 0 or target[0] == '-') {
+                if (err) |e| {
+                    e.* = Error.fmt(alloc, "{s} requires a rule or category target.", .{arg}) catch @panic("OOM");
+                }
+                return error.InvalidArgValue;
+            }
+            const owned = try own(alloc, target);
+            errdefer if (needs_copy) alloc.free(owned);
+            try opts.severity_overrides.append(alloc, .{ .severity = severity, .target = owned });
+        } else if (eq(arg, "--fix")) {
             opts.fix = true;
         } else if (eq(arg, "--fix-dangerously")) {
             opts.fix_dangerously = true;
@@ -176,8 +211,10 @@ fn parse(alloc: Allocator, io: std.Io, args_iter: anytype, err: ?*Error) ParseEr
 pub fn deinit(self: *Options, alloc: std.mem.Allocator) void {
     if (needs_copy) {
         for (self.args.items) |arg| alloc.free(arg);
+        for (self.severity_overrides.items) |override| alloc.free(override.target);
         if (self.config) |config| alloc.free(config);
     }
+    self.severity_overrides.deinit(alloc);
     self.args.deinit(alloc);
 }
 
@@ -245,6 +282,7 @@ test parse {
         // Reflective so a newly added option is covered the moment it exists.
         inline for (@typeInfo(Options).@"struct".field_names) |field_name| {
             if (comptime std.mem.eql(u8, field_name, "args")) continue;
+            if (comptime std.mem.eql(u8, field_name, "severity_overrides")) continue;
             t.expectEqual(@field(expected, field_name), @field(opts, field_name)) catch |e| {
                 std.debug.print("^ field '{s}' of `{s}`\n", .{ field_name, test_case[0] });
                 return e;
@@ -258,6 +296,45 @@ test parse {
                 opts.args.items[i],
             );
         }
+    }
+}
+
+test "rule severity override flags preserve command-line order" {
+    const argv = std.mem.splitScalar(u8, "zlint -A correctness --allow style -W no-unresolved --warn suspicious -D unsafe-undefined --deny all", ' ');
+    var opts = try parse(t.allocator, t.io, argv, null);
+    defer opts.deinit(t.allocator);
+
+    const expected = [_]SeverityOverride{
+        .{ .severity = .off, .target = "correctness" },
+        .{ .severity = .off, .target = "style" },
+        .{ .severity = .warning, .target = "no-unresolved" },
+        .{ .severity = .warning, .target = "suspicious" },
+        .{ .severity = .err, .target = "unsafe-undefined" },
+        .{ .severity = .err, .target = "all" },
+    };
+    try t.expectEqual(expected.len, opts.severity_overrides.items.len);
+    for (expected, opts.severity_overrides.items) |want, got| {
+        try t.expectEqual(want.severity, got.severity);
+        try t.expectEqualStrings(want.target, got.target);
+    }
+}
+
+test "rule severity override flags require a target" {
+    const cases = [_]struct { []const u8, anyerror }{
+        .{ "zlint --allow", error.InvalidArg },
+        .{ "zlint -W", error.InvalidArg },
+        .{ "zlint --deny", error.InvalidArg },
+        .{ "zlint -A --fix", error.InvalidArgValue },
+    };
+    for (cases) |case| {
+        var err: Error = undefined;
+        const argv = std.mem.splitScalar(u8, case[0], ' ');
+        t.expectError(case[1], parse(t.allocator, t.io, argv, &err)) catch |e| {
+            std.debug.print("^ for `{s}`\n", .{case[0]});
+            return e;
+        };
+        defer err.deinit(t.allocator);
+        try t.expect(std.mem.indexOf(u8, err.message.borrow(), "requires a rule or category target") != null);
     }
 }
 

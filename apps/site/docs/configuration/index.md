@@ -34,6 +34,19 @@ Some rules accept configuration options. To pass them, provide an `[level, confi
 }
 ```
 
+### Overriding Rules from the CLI
+
+Use `-A`/`--allow`, `-W`/`--warn`, and `-D`/`--deny` to change rule severities
+without editing `zlint.json`. Each flag takes a rule name, a category name, or
+`all`; `all` covers every rule except those in the `nursery` category.
+
+```sh
+zlint --allow correctness --warn no-unresolved --deny unsafe-undefined
+```
+
+Overrides apply in command-line order after the config file is loaded. They only
+change severity, so re-enabling a rule preserves any options configured for it.
+
 ### Skipping Files
 
 To skip linting specific files or groups of files, use the `ignore` field.
