@@ -26,7 +26,7 @@ pub const Config = @import("Config.zig");
 
 pub const Linter = struct {
     rules: RuleSet = .{},
-    settings: Config.Settings = .{},
+    settings: Config.Settings,
     gpa: Allocator,
     arena: ArenaAllocator,
     options: Options = .{},
@@ -35,7 +35,7 @@ pub const Linter = struct {
     pub const Diagnostic = Context.Diagnostic;
 
     pub fn initEmpty(gpa: Allocator) Linter {
-        return Linter{ .gpa = gpa, .arena = ArenaAllocator.init(gpa) };
+        return Linter{ .settings = .{}, .gpa = gpa, .arena = ArenaAllocator.init(gpa) };
     }
 
     pub fn init(gpa: Allocator, config: Config.Managed) !Linter {
