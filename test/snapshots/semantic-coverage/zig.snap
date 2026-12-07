@@ -1,5 +1,5 @@
-Passed: 88.793594% (1553/1749)
-Panics: 0% (0/1749)
+Passed: 90.17647% (1533/1700)
+Panics: 0% (0/1700)
 
 doc/langref/bitpack_struct_mmio.zig: error.AnalysisFailed
 doc/langref/invalid_doc-comment.zig: error.AnalysisFailed
@@ -18,39 +18,9 @@ doc/langref/var_must_be_initialized.zig: error.AnalysisFailed
 lib/build-web/main.zig: error.AnalysisFailed
 lib/c/malloc.zig: error.AnalysisFailed
 lib/compiler/Maker/Fetch/git.zig: error.AnalysisFailed
-lib/compiler/Maker/Package.zig: error.AnalysisFailed
+lib/compiler/Maker/Step/Archive.zig: error.AnalysisFailed
 lib/compiler/Maker/Watch/FsEvents.zig: error.AnalysisFailed
-lib/compiler/aro/aro/Attribute/names.zig: error.AnalysisFailed
-lib/compiler/aro/aro/Builtins/aarch64.zig: error.AnalysisFailed
-lib/compiler/aro/aro/Builtins/amdgcn.zig: error.AnalysisFailed
-lib/compiler/aro/aro/Builtins/arm.zig: error.AnalysisFailed
-lib/compiler/aro/aro/Builtins/bpf.zig: error.AnalysisFailed
-lib/compiler/aro/aro/Builtins/common.zig: error.AnalysisFailed
-lib/compiler/aro/aro/Builtins/hexagon.zig: error.AnalysisFailed
-lib/compiler/aro/aro/Builtins/loongarch.zig: error.AnalysisFailed
-lib/compiler/aro/aro/Builtins/mips.zig: error.AnalysisFailed
-lib/compiler/aro/aro/Builtins/neon.zig: error.AnalysisFailed
-lib/compiler/aro/aro/Builtins/nvptx.zig: error.AnalysisFailed
-lib/compiler/aro/aro/Builtins/powerpc.zig: error.AnalysisFailed
-lib/compiler/aro/aro/Builtins/properties.zig: error.AnalysisFailed
-lib/compiler/aro/aro/Builtins/riscv.zig: error.AnalysisFailed
-lib/compiler/aro/aro/Builtins/s390x.zig: error.AnalysisFailed
-lib/compiler/aro/aro/Builtins/ve.zig: error.AnalysisFailed
-lib/compiler/aro/aro/Builtins/wasm.zig: error.AnalysisFailed
-lib/compiler/aro/aro/Builtins/x86.zig: error.AnalysisFailed
-lib/compiler/aro/aro/Builtins/x86_64.zig: error.AnalysisFailed
-lib/compiler/aro/aro/Builtins/xcore.zig: error.AnalysisFailed
-lib/compiler/aro/aro/Driver.zig: error.AnalysisFailed
-lib/compiler/aro/aro/LangOpts.zig: error.AnalysisFailed
-lib/compiler/aro/aro/Parser.zig: error.AnalysisFailed
-lib/compiler/aro/aro/Source.zig: error.AnalysisFailed
-lib/compiler/aro/aro/Tree.zig: error.AnalysisFailed
-lib/compiler/aro/aro/TypeStore.zig: error.AnalysisFailed
-lib/compiler/aro/backend/Interner.zig: error.AnalysisFailed
 lib/compiler/objcopy.zig: error.AnalysisFailed
-lib/compiler/resinator/cvtres.zig: error.AnalysisFailed
-lib/compiler/resinator/errors.zig: error.AnalysisFailed
-lib/compiler/resinator/res.zig: error.AnalysisFailed
 lib/compiler_rt.zig: error.AnalysisFailed
 lib/compiler_rt/log.zig: error.AnalysisFailed
 lib/docs/wasm/main.zig: error.AnalysisFailed
@@ -58,6 +28,7 @@ lib/docs/wasm/markdown/Document.zig: error.AnalysisFailed
 lib/fuzzer.zig: error.AnalysisFailed
 lib/std/Build/Cache.zig: error.AnalysisFailed
 lib/std/Build/Configuration.zig: error.AnalysisFailed
+lib/std/Build/Package.zig: error.AnalysisFailed
 lib/std/Build/abi.zig: error.AnalysisFailed
 lib/std/Io.zig: error.AnalysisFailed
 lib/std/Io/Dir.zig: error.AnalysisFailed
@@ -85,6 +56,7 @@ lib/std/crypto/Certificate.zig: error.AnalysisFailed
 lib/std/crypto/blake3.zig: error.AnalysisFailed
 lib/std/crypto/codecs/asn1.zig: error.AnalysisFailed
 lib/std/crypto/codecs/base64_hex_ct.zig: error.AnalysisFailed
+lib/std/debug/Dwarf.zig: error.AnalysisFailed
 lib/std/debug/Dwarf/Unwind/VirtualMachine.zig: error.AnalysisFailed
 lib/std/debug/Pdb.zig: error.AnalysisFailed
 lib/std/dwarf/EH.zig: error.AnalysisFailed
@@ -104,7 +76,6 @@ lib/std/os/linux.zig: error.AnalysisFailed
 lib/std/os/linux/bpf.zig: error.AnalysisFailed
 lib/std/os/linux/bpf/btf.zig: error.AnalysisFailed
 lib/std/os/linux/bpf/btf_ext.zig: error.AnalysisFailed
-lib/std/os/linux/io_uring_sqe.zig: error.AnalysisFailed
 lib/std/os/linux/ioctl.zig: error.AnalysisFailed
 lib/std/os/linux/x86.zig: error.AnalysisFailed
 lib/std/os/plan9.zig: error.AnalysisFailed
@@ -159,6 +130,7 @@ src/codegen/x86_64/bits.zig: error.AnalysisFailed
 src/codegen/x86_64/encoder.zig: error.AnalysisFailed
 src/link.zig: error.AnalysisFailed
 src/link/Coff.zig: error.AnalysisFailed
+src/link/Dwarf2.zig: error.AnalysisFailed
 src/link/Elf/Symbol.zig: error.AnalysisFailed
 src/link/Elf/synthetic_sections.zig: error.AnalysisFailed
 src/link/Elf2.zig: error.AnalysisFailed
@@ -184,7 +156,6 @@ test/behavior/cast.zig: error.AnalysisFailed
 test/behavior/comptime_memory.zig: error.AnalysisFailed
 test/behavior/enum.zig: error.AnalysisFailed
 test/behavior/export_keyword.zig: error.AnalysisFailed
-test/behavior/extern_struct_zero_size_fields.zig: error.AnalysisFailed
 test/behavior/field_parent_ptr.zig: error.AnalysisFailed
 test/behavior/pointers.zig: error.AnalysisFailed
 test/behavior/ptrcast.zig: error.AnalysisFailed
