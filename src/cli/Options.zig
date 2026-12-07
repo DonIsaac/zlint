@@ -43,7 +43,21 @@ args: std.ArrayList([]const u8) = .empty,
 
 pub const SeverityOverride = struct {
     severity: Error.Severity,
-    target: []const u8,
+    target: SeverityTarget,
+};
+
+pub const SeverityTarget = union(enum) {
+    all,
+    category: Rule.Category,
+    rule: Rule.Id,
+
+    /// Parse a target with `all` first, then category, then rule precedence.
+    pub fn fromString(target: []const u8) ?SeverityTarget {
+        if (eq(target, "all")) return .all;
+        if (Rule.Category.fromString(target)) |category| return .{ .category = category };
+        if (Rule.getIdFor(target)) |rule_id| return .{ .rule = rule_id };
+        return null;
+    }
 };
 
 /// Arg iterators on these platforms free their strings on `deinit`.
@@ -53,13 +67,13 @@ pub const usage =
     \\Usage: zlint [options] [<dirs>]
     \\       zlint update
 ;
-const help =
+const help = std.fmt.comptimePrint(
     \\Commands:
     \\  update             Download and install the latest stable release
     \\
     \\Options:
     \\-c, --config <path> ZLint json configuration file. Overrides searching behavior
-    \\-A, --allow <target> Disable a rule or category; 'all' excludes nursery rules
+    \\-A, --allow <target> Disable a rule or category
     \\-W, --warn <target>  Enable a rule or category at warning severity
     \\-D, --deny <target>  Enable a rule or category at error severity
     \\--print-ast <file>  Parse a file and print its AST as JSON
@@ -75,7 +89,10 @@ const help =
     \\-V, --verbose       Enable verbose logging   
     \\-v, --version       Print version and exit
     \\-h, --help          Show this help message
-;
+    \\
+    \\Severity targets: rule name, category, or 'all' ('all' excludes nursery)
+    \\Categories: {s}
+, .{Rule.Category.names_csv});
 const ParseError = error{
     OutOfMemory,
     InvalidArg,
@@ -116,21 +133,8 @@ fn parse(alloc: Allocator, io: std.Io, args_iter: anytype, err: ?*Error) ParseEr
             null;
 
         if (override_severity) |severity| {
-            const target = argv.next() orelse {
-                if (err) |e| {
-                    e.* = Error.fmt(alloc, "{s} requires a rule or category target.", .{arg}) catch @panic("OOM");
-                }
-                return error.InvalidArg;
-            };
-            if (target.len == 0 or target[0] == '-') {
-                if (err) |e| {
-                    e.* = Error.fmt(alloc, "{s} requires a rule or category target.", .{arg}) catch @panic("OOM");
-                }
-                return error.InvalidArgValue;
-            }
-            const owned = try own(alloc, target);
-            errdefer if (needs_copy) alloc.free(owned);
-            try opts.severity_overrides.append(alloc, .{ .severity = severity, .target = owned });
+            const override = try parseSeverityOverride(alloc, &argv, arg, severity, err);
+            try opts.severity_overrides.append(alloc, override);
         } else if (eq(arg, "--fix")) {
             opts.fix = true;
         } else if (eq(arg, "--fix-dangerously")) {
@@ -208,10 +212,42 @@ fn parse(alloc: Allocator, io: std.Io, args_iter: anytype, err: ?*Error) ParseEr
     return opts;
 }
 
+fn parseSeverityOverride(
+    alloc: Allocator,
+    argv: anytype,
+    flag: []const u8,
+    severity: Error.Severity,
+    err: ?*Error,
+) ParseError!SeverityOverride {
+    const target = argv.next() orelse {
+        if (err) |e| {
+            e.* = Error.fmt(alloc, "{s} requires a rule or category target.", .{flag}) catch @panic("OOM");
+        }
+        return error.InvalidArg;
+    };
+    if (target.len == 0 or target[0] == '-') {
+        if (err) |e| {
+            e.* = Error.fmt(alloc, "{s} requires a rule or category target.", .{flag}) catch @panic("OOM");
+        }
+        return error.InvalidArgValue;
+    }
+
+    const parsed = SeverityTarget.fromString(target) orelse {
+        if (err) |e| {
+            e.* = Error.fmt(
+                alloc,
+                "Unknown rule or category '{s}' for {s}. Expected a rule name, category, or 'all'. See --help for supported categories.",
+                .{ target, flag },
+            ) catch @panic("OOM");
+        }
+        return error.InvalidArgValue;
+    };
+    return .{ .severity = severity, .target = parsed };
+}
+
 pub fn deinit(self: *Options, alloc: std.mem.Allocator) void {
     if (needs_copy) {
         for (self.args.items) |arg| alloc.free(arg);
-        for (self.severity_overrides.items) |override| alloc.free(override.target);
         if (self.config) |config| alloc.free(config);
     }
     self.severity_overrides.deinit(alloc);
@@ -235,8 +271,13 @@ const util = @import("util");
 const Allocator = std.mem.Allocator;
 const formatter = @import("zlint").report.formatter;
 const Error = @import("zlint").Error;
+const Rule = @import("zlint").rule.Rule;
 
 const t = std.testing;
+
+fn severityOverride(severity: Error.Severity, target: []const u8) SeverityOverride {
+    return .{ .severity = severity, .target = SeverityTarget.fromString(target).? };
+}
 
 test parse {
     const List = std.ArrayListUnmanaged([]const u8);
@@ -305,17 +346,17 @@ test "rule severity override flags preserve command-line order" {
     defer opts.deinit(t.allocator);
 
     const expected = [_]SeverityOverride{
-        .{ .severity = .off, .target = "correctness" },
-        .{ .severity = .off, .target = "style" },
-        .{ .severity = .warning, .target = "no-unresolved" },
-        .{ .severity = .warning, .target = "suspicious" },
-        .{ .severity = .err, .target = "unsafe-undefined" },
-        .{ .severity = .err, .target = "all" },
+        severityOverride(.off, "correctness"),
+        severityOverride(.off, "style"),
+        severityOverride(.warning, "no-unresolved"),
+        severityOverride(.warning, "suspicious"),
+        severityOverride(.err, "unsafe-undefined"),
+        severityOverride(.err, "all"),
     };
     try t.expectEqual(expected.len, opts.severity_overrides.items.len);
     for (expected, opts.severity_overrides.items) |want, got| {
         try t.expectEqual(want.severity, got.severity);
-        try t.expectEqualStrings(want.target, got.target);
+        try t.expectEqual(want.target, got.target);
     }
 }
 
@@ -336,6 +377,33 @@ test "rule severity override flags require a target" {
         defer err.deinit(t.allocator);
         try t.expect(std.mem.indexOf(u8, err.message.borrow(), "requires a rule or category target") != null);
     }
+}
+
+test "rule severity override flags reject unknown targets" {
+    var err: Error = undefined;
+    const argv = std.mem.splitScalar(u8, "zlint --warn not-a-real-target", ' ');
+    try t.expectError(error.InvalidArgValue, parse(t.allocator, t.io, argv, &err));
+    defer err.deinit(t.allocator);
+    try t.expect(std.mem.indexOf(u8, err.message.borrow(), "Unknown rule or category 'not-a-real-target'") != null);
+    try t.expect(std.mem.indexOf(u8, err.message.borrow(), "rule name, category, or 'all'") != null);
+}
+
+test "help agrees with supported rule categories" {
+    try t.expect(std.mem.indexOf(u8, help, "rule name, category, or 'all'") != null);
+    try t.expect(std.mem.indexOf(u8, help, "excludes nursery") != null);
+    inline for (Rule.Category.names) |category| {
+        try t.expect(std.mem.indexOf(u8, help, category) != null);
+    }
+}
+
+test "severity targets parse with all category rule precedence" {
+    try t.expectEqual(SeverityTarget.all, SeverityTarget.fromString("all").?);
+    try t.expectEqual(SeverityTarget{ .category = .correctness }, SeverityTarget.fromString("correctness").?);
+    try t.expectEqual(
+        SeverityTarget{ .rule = Rule.getIdFor("no-unresolved").? },
+        SeverityTarget.fromString("no-unresolved").?,
+    );
+    try t.expect(SeverityTarget.fromString("not-a-real-target") == null);
 }
 
 test "invalid --format" {

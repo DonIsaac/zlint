@@ -68,13 +68,7 @@ fn lintToFile(alloc: Allocator, io: std.Io, environ: std.process.Environ, option
             try reporter.reportErrorSlice(alloc, &reported);
             return 1;
         };
-        lint_config.applyRuleSeverityOverrides(&c, options.severity_overrides.items, alloc, &diagnostic) catch {
-            var reported: [1]Error = .{
-                diagnostic orelse Error.newStatic("Failed to apply rule severity overrides."),
-            };
-            try reporter.reportErrorSlice(alloc, &reported);
-            return 1;
-        };
+        lint_config.applyRuleSeverityOverrides(&c, options.severity_overrides.items);
         break :resolve_config c;
     };
     try gitignore.readGitignore(

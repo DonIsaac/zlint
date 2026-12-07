@@ -74,6 +74,20 @@ pub const Rule = struct {
         pedantic,
         style,
         nursery,
+
+        pub const names: []const [:0]const u8 = @typeInfo(Category).@"enum".field_names;
+        pub const names_csv: []const u8 = blk: {
+            var csv: []const u8 = "";
+            for (@typeInfo(Category).@"enum".field_names, 0..) |name, i| {
+                if (i != 0) csv = csv ++ ", ";
+                csv = csv ++ name;
+            }
+            break :blk csv;
+        };
+
+        pub fn fromString(name: []const u8) ?Category {
+            return std.meta.stringToEnum(Category, name);
+        }
     };
 
     pub const WithSeverity = struct {
@@ -174,5 +188,16 @@ test rule_ids {
     comptime {
         try t.expectEqual(all_rules.all.len, rule_ids.kvs.len);
         try t.expect(rule_ids.get("unsafe-undefined") != null);
+    }
+}
+
+test "Rule.Category parses names and exposes them" {
+    const t = std.testing;
+    try t.expectEqual(Rule.Category.correctness, Rule.Category.fromString("correctness").?);
+    try t.expectEqual(Rule.Category.nursery, Rule.Category.fromString("nursery").?);
+    try t.expect(Rule.Category.fromString("not-a-category") == null);
+
+    inline for (Rule.Category.names) |name| {
+        try t.expect(std.mem.indexOf(u8, Rule.Category.names_csv, name) != null);
     }
 }

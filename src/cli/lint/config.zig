@@ -128,49 +128,43 @@ fn parseConfigFile(
     return config.intoManaged(arena, try arena_alloc.dupe(u8, config_path));
 }
 
-pub const ApplyRuleSeverityOverridesError = error{UnknownRuleOrCategory};
-
 /// Apply ordered CLI severity overrides to an already-resolved lint config.
 ///
-/// Targets are rule names, category names, or `all`. The special `all` target
-/// covers every non-nursery rule. Only severities are changed, so custom rule
-/// options from the config are preserved when a rule is re-enabled.
+/// The special `all` target covers every non-nursery rule. Only severities are
+/// changed, so custom rule options from the config are preserved when a rule is
+/// re-enabled.
 pub fn applyRuleSeverityOverrides(
     config: *lint.Config.Managed,
     overrides: []const Options.SeverityOverride,
-    err_alloc: Allocator,
-    err: *?Error,
-) ApplyRuleSeverityOverridesError!void {
+) void {
     for (overrides) |override| {
-        if (!applyRuleSeverityOverride(&config.config.rules, override)) {
-            err.* = unknownRuleTargetDiagnostic(err_alloc, override);
-            return error.UnknownRuleOrCategory;
-        }
+        applyRuleSeverityOverride(&config.config.rules, override);
     }
 }
 
 fn applyRuleSeverityOverride(
     rules_config: *lint.Config.RulesConfig,
     override: Options.SeverityOverride,
-) bool {
-    if (mem.eql(u8, override.target, "all")) {
-        setSeverityForCategory(rules_config, override.severity, null);
-        return true;
+) void {
+    switch (override.target) {
+        .all => setSeverityForCategory(rules_config, override.severity, null),
+        .category => |category| setSeverityForCategory(rules_config, override.severity, category),
+        .rule => |rule_id| setRuleSeverity(rules_config, override.severity, rule_id),
     }
+}
 
-    if (std.meta.stringToEnum(Rule.Category, override.target)) |category| {
-        setSeverityForCategory(rules_config, override.severity, category);
-        return true;
-    }
-
-    inline for (@typeInfo(lint.Config.RulesConfig.Rules).@"struct".field_names) |field_name| {
-        const RuleConfigImpl = @FieldType(lint.Config.RulesConfig.Rules, field_name);
-        if (mem.eql(u8, override.target, RuleConfigImpl.name)) {
-            @field(rules_config.rules, field_name).severity = override.severity;
-            return true;
+fn setRuleSeverity(
+    rules_config: *lint.Config.RulesConfig,
+    severity: Severity,
+    rule_id: Rule.Id,
+) void {
+    // Rule ids and Rules fields are both ordered by `all_rules.all`.
+    inline for (@typeInfo(lint.Config.RulesConfig.Rules).@"struct".field_names, 0..) |field_name, i| {
+        if (rule_id.int() == @as(u32, @intCast(i))) {
+            @field(rules_config.rules, field_name).severity = severity;
+            return;
         }
     }
-    return false;
 }
 
 /// Set the severity for every rule in `category`. A null category means `all`,
@@ -190,22 +184,6 @@ fn setSeverityForCategory(
             @field(rules_config.rules, field_name).severity = severity;
         }
     }
-}
-
-fn unknownRuleTargetDiagnostic(alloc: Allocator, override: Options.SeverityOverride) ?Error {
-    const flag = switch (override.severity) {
-        .off => "--allow",
-        .warning => "--warn",
-        .err => "--deny",
-        .notice => "the severity override",
-    };
-    var err = Error.fmt(
-        alloc,
-        "Unknown rule or category '{s}' for {s}. Expected a rule name, a category (compiler, correctness, suspicious, restriction, pedantic, style, nursery), or 'all'.",
-        .{ override.target, flag },
-    ) catch return null;
-    err.code = "invalid-rule-target";
-    return err;
 }
 
 /// Build an actionable diagnostic for a config IO failure, e.g.
@@ -279,6 +257,10 @@ const customRuleMessages = std.StaticStringMap([]const u8).initComptime([_]struc
 });
 
 const t = std.testing;
+
+fn severityOverride(severity: Severity, target: []const u8) Options.SeverityOverride {
+    return .{ .severity = severity, .target = Options.SeverityTarget.fromString(target).? };
+}
 
 test resolveLintConfig {
     const cwd = Dir.cwd();
@@ -505,25 +487,22 @@ test "applyRuleSeverityOverrides applies targets in command-line order" {
     var arena = ArenaAllocator.init(t.allocator);
     defer arena.deinit();
 
-    var diagnostic: ?Error = null;
-    defer if (diagnostic) |*e| e.deinit(t.allocator);
-
     var managed = lint.Config.default.intoManaged(&arena, null);
     const overrides = [_]Options.SeverityOverride{
-        .{ .severity = .off, .target = "correctness" },
-        .{ .severity = .warning, .target = "no-unresolved" },
+        severityOverride(.off, "correctness"),
+        severityOverride(.warning, "no-unresolved"),
     };
-    try applyRuleSeverityOverrides(&managed, &overrides, t.allocator, &diagnostic);
+    applyRuleSeverityOverrides(&managed, &overrides);
 
     try t.expectEqual(.warning, managed.config.rules.rules.no_unresolved.severity);
     try t.expectEqual(.off, managed.config.rules.rules.unused_decls.severity);
 
     var reversed = lint.Config.default.intoManaged(&arena, null);
     const reverse_overrides = [_]Options.SeverityOverride{
-        .{ .severity = .warning, .target = "no-unresolved" },
-        .{ .severity = .off, .target = "correctness" },
+        severityOverride(.warning, "no-unresolved"),
+        severityOverride(.off, "correctness"),
     };
-    try applyRuleSeverityOverrides(&reversed, &reverse_overrides, t.allocator, &diagnostic);
+    applyRuleSeverityOverrides(&reversed, &reverse_overrides);
 
     try t.expectEqual(.off, reversed.config.rules.rules.no_unresolved.severity);
 }
@@ -532,16 +511,13 @@ test "applyRuleSeverityOverrides all excludes nursery rules" {
     var arena = ArenaAllocator.init(t.allocator);
     defer arena.deinit();
 
-    var diagnostic: ?Error = null;
-    defer if (diagnostic) |*e| e.deinit(t.allocator);
-
     var managed = lint.Config.default.intoManaged(&arena, null);
     managed.config.rules.rules.returned_stack_reference.severity = .warning;
 
     const overrides = [_]Options.SeverityOverride{
-        .{ .severity = .err, .target = "all" },
+        severityOverride(.err, "all"),
     };
-    try applyRuleSeverityOverrides(&managed, &overrides, t.allocator, &diagnostic);
+    applyRuleSeverityOverrides(&managed, &overrides);
 
     try t.expectEqual(.err, managed.config.rules.rules.no_unresolved.severity);
     try t.expectEqual(.err, managed.config.rules.rules.line_length.severity);
@@ -571,10 +547,10 @@ test "applyRuleSeverityOverrides re-enabled rules keep their configured options"
     try t.expectEqual(.err, managed.config.rules.rules.unsafe_undefined.severity);
 
     const overrides = [_]Options.SeverityOverride{
-        .{ .severity = .off, .target = "restriction" },
-        .{ .severity = .warning, .target = "unsafe-undefined" },
+        severityOverride(.off, "restriction"),
+        severityOverride(.warning, "unsafe-undefined"),
     };
-    try applyRuleSeverityOverrides(&managed, &overrides, t.allocator, &diagnostic);
+    applyRuleSeverityOverrides(&managed, &overrides);
 
     try t.expectEqual(.off, managed.config.rules.rules.no_print.severity);
     try t.expectEqual(.warning, managed.config.rules.rules.unsafe_undefined.severity);
@@ -583,24 +559,9 @@ test "applyRuleSeverityOverrides re-enabled rules keep their configured options"
     try t.expect(!actual.allow_arrays);
 }
 
-test "applyRuleSeverityOverrides rejects unknown targets" {
-    var arena = ArenaAllocator.init(t.allocator);
-    defer arena.deinit();
-
-    var diagnostic: ?Error = null;
-    var managed = lint.Config.default.intoManaged(&arena, null);
-    const overrides = [_]Options.SeverityOverride{
-        .{ .severity = .warning, .target = "not-a-rule" },
-    };
-
-    try t.expectError(
-        error.UnknownRuleOrCategory,
-        applyRuleSeverityOverrides(&managed, &overrides, t.allocator, &diagnostic),
-    );
-
-    var err = diagnostic.?;
-    defer err.deinit(t.allocator);
-    try t.expectEqualStrings("invalid-rule-target", err.code);
-    try t.expect(mem.indexOf(u8, err.message.borrow(), "Unknown rule or category 'not-a-rule'") != null);
-    try t.expect(mem.indexOf(u8, err.message.borrow(), "--warn") != null);
+test "rule ids align with rule config fields" {
+    inline for (@typeInfo(lint.Config.RulesConfig.Rules).@"struct".field_names, 0..) |field_name, i| {
+        const RuleConfigImpl = @FieldType(lint.Config.RulesConfig.Rules, field_name);
+        try t.expectEqual(@as(u32, @intCast(i)), Rule.getIdFor(RuleConfigImpl.name).?.int());
+    }
 }
