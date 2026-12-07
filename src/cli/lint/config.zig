@@ -14,6 +14,10 @@ const Span = @import("zlint").span.Span;
 const ParentIterator = @import("../../io/parent_iterator.zig").ParentIterator;
 const fs = @import("../../io/fs.zig");
 const gitignore = @import("gitignore.zig");
+const Options = @import("../Options.zig");
+const Rule = @import("zlint").lint.Rule;
+const Severity = @import("zlint").Error.Severity;
+const UnsafeUndefined = @import("zlint").lint.rules.UnsafeUndefined;
 
 /// Load the lint configuration. When `config_path` is given, that file is used
 /// directly and no directory walking happens. Otherwise, `zlint.json` is
@@ -124,6 +128,64 @@ fn parseConfigFile(
     return config.intoManaged(arena, try arena_alloc.dupe(u8, config_path));
 }
 
+/// Apply ordered CLI severity overrides to an already-resolved lint config.
+///
+/// The special `all` target covers every non-nursery rule. Only severities are
+/// changed, so custom rule options from the config are preserved when a rule is
+/// re-enabled.
+pub fn applyRuleSeverityOverrides(
+    config: *lint.Config.Managed,
+    overrides: []const Options.SeverityOverride,
+) void {
+    for (overrides) |override| {
+        applyRuleSeverityOverride(&config.config.rules, override);
+    }
+}
+
+fn applyRuleSeverityOverride(
+    rules_config: *lint.Config.RulesConfig,
+    override: Options.SeverityOverride,
+) void {
+    switch (override.target) {
+        .all => setSeverityForCategory(rules_config, override.severity, null),
+        .category => |category| setSeverityForCategory(rules_config, override.severity, category),
+        .rule => |rule_id| setRuleSeverity(rules_config, override.severity, rule_id),
+    }
+}
+
+fn setRuleSeverity(
+    rules_config: *lint.Config.RulesConfig,
+    severity: Severity,
+    rule_id: Rule.Id,
+) void {
+    // Rule ids and Rules fields are both ordered by `all_rules.all`.
+    inline for (@typeInfo(lint.Config.RulesConfig.Rules).@"struct".field_names, 0..) |field_name, i| {
+        if (rule_id.int() == @as(u32, @intCast(i))) {
+            @field(rules_config.rules, field_name).severity = severity;
+            return;
+        }
+    }
+}
+
+/// Set the severity for every rule in `category`. A null category means `all`,
+/// which intentionally skips nursery rules.
+fn setSeverityForCategory(
+    rules_config: *lint.Config.RulesConfig,
+    severity: Severity,
+    category: ?Rule.Category,
+) void {
+    inline for (@typeInfo(lint.Config.RulesConfig.Rules).@"struct".field_names) |field_name| {
+        const RuleConfigImpl = @FieldType(lint.Config.RulesConfig.Rules, field_name);
+        const matches = if (category) |c|
+            RuleConfigImpl.meta.category == c
+        else
+            RuleConfigImpl.meta.category != .nursery;
+        if (matches) {
+            @field(rules_config.rules, field_name).severity = severity;
+        }
+    }
+}
+
 /// Build an actionable diagnostic for a config IO failure, e.g.
 /// `Failed to read /home/user/zlint.json: AccessDenied`. Returns `null` if the
 /// diagnostic itself could not be allocated.
@@ -195,6 +257,10 @@ const customRuleMessages = std.StaticStringMap([]const u8).initComptime([_]struc
 });
 
 const t = std.testing;
+
+fn severityOverride(severity: Severity, target: []const u8) Options.SeverityOverride {
+    return .{ .severity = severity, .target = Options.SeverityTarget.fromString(target).? };
+}
 
 test resolveLintConfig {
     const cwd = Dir.cwd();
@@ -415,4 +481,87 @@ test "getLintConfig reports parse errors in an explicit config file" {
     const expected_suffix = try path.join(t.allocator, &.{ "config-empty", "zlint.json" });
     defer t.allocator.free(expected_suffix);
     try t.expect(mem.endsWith(u8, err.source_name.?, expected_suffix));
+}
+
+test "applyRuleSeverityOverrides applies targets in command-line order" {
+    var arena = ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+
+    var managed = lint.Config.default.intoManaged(&arena, null);
+    const overrides = [_]Options.SeverityOverride{
+        severityOverride(.off, "correctness"),
+        severityOverride(.warning, "no-unresolved"),
+    };
+    applyRuleSeverityOverrides(&managed, &overrides);
+
+    try t.expectEqual(.warning, managed.config.rules.rules.no_unresolved.severity);
+    try t.expectEqual(.off, managed.config.rules.rules.unused_decls.severity);
+
+    var reversed = lint.Config.default.intoManaged(&arena, null);
+    const reverse_overrides = [_]Options.SeverityOverride{
+        severityOverride(.warning, "no-unresolved"),
+        severityOverride(.off, "correctness"),
+    };
+    applyRuleSeverityOverrides(&reversed, &reverse_overrides);
+
+    try t.expectEqual(.off, reversed.config.rules.rules.no_unresolved.severity);
+}
+
+test "applyRuleSeverityOverrides all excludes nursery rules" {
+    var arena = ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+
+    var managed = lint.Config.default.intoManaged(&arena, null);
+    managed.config.rules.rules.returned_stack_reference.severity = .warning;
+
+    const overrides = [_]Options.SeverityOverride{
+        severityOverride(.err, "all"),
+    };
+    applyRuleSeverityOverrides(&managed, &overrides);
+
+    try t.expectEqual(.err, managed.config.rules.rules.no_unresolved.severity);
+    try t.expectEqual(.err, managed.config.rules.rules.line_length.severity);
+    try t.expectEqual(.warning, managed.config.rules.rules.returned_stack_reference.severity);
+}
+
+test "applyRuleSeverityOverrides re-enabled rules keep their configured options" {
+    var arena = ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(t.io, .{
+        .sub_path = "zlint.json",
+        .data =
+        \\{ "rules": { "unsafe-undefined": ["error", { "allow_arrays": false }] } }
+        ,
+    });
+    const config_file = try tmp.dir.openFile(t.io, "zlint.json", .{ .mode = .read_only });
+    defer config_file.close(t.io);
+    const config_path = try tmp.dir.realPathFileAlloc(t.io, "zlint.json", t.allocator);
+    defer t.allocator.free(config_path);
+
+    var diagnostic: ?Error = null;
+    defer if (diagnostic) |*e| e.deinit(t.allocator);
+    var managed = try parseConfigFile(&arena, t.io, t.allocator, config_path, config_file, &diagnostic);
+    try t.expectEqual(.err, managed.config.rules.rules.unsafe_undefined.severity);
+
+    const overrides = [_]Options.SeverityOverride{
+        severityOverride(.off, "restriction"),
+        severityOverride(.warning, "unsafe-undefined"),
+    };
+    applyRuleSeverityOverrides(&managed, &overrides);
+
+    try t.expectEqual(.off, managed.config.rules.rules.no_print.severity);
+    try t.expectEqual(.warning, managed.config.rules.rules.unsafe_undefined.severity);
+
+    const actual: *UnsafeUndefined = @ptrCast(@alignCast(managed.config.rules.rules.unsafe_undefined.rule_impl));
+    try t.expect(!actual.allow_arrays);
+}
+
+test "rule ids align with rule config fields" {
+    inline for (@typeInfo(lint.Config.RulesConfig.Rules).@"struct".field_names, 0..) |field_name, i| {
+        const RuleConfigImpl = @FieldType(lint.Config.RulesConfig.Rules, field_name);
+        try t.expectEqual(@as(u32, @intCast(i)), Rule.getIdFor(RuleConfigImpl.name).?.int());
+    }
 }
