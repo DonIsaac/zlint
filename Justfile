@@ -39,7 +39,6 @@ install dir="~/.bin":
 
 # Run CI checks locally. Run this before making a PR.
 ready:
-    # git diff --name-only --exit-code
     just fmt
     zig build check --error-style minimal
     zig build docs
