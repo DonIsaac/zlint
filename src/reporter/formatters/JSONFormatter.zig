@@ -29,7 +29,7 @@ test JSONFormatter {
     defer arena.deinit();
     const allocator = arena.allocator();
 
-    const source: [:0]const u8 = "const x: u32 = 1;";
+    const source: [:0]const u8 = "const x: u32 =\n    1;";
     const src = try Source.fromString(allocator, @constCast(source), "test.zig");
 
     var err = Error{
@@ -41,9 +41,11 @@ test JSONFormatter {
     };
     try err.labels.append(allocator, LabeledSpan{
         .label = .static("some label"),
-        .span = .new(0, 4),
+        .span = .new(6, 7), // x
         .primary = true,
     });
+    try err.labels.append(allocator, .unlabeled(.new(6, 20))); // through the 1 on the next line
+    try err.labels.append(allocator, .unlabeled(.new(6, 15))); // up to the start of the next line
 
     var f = JSONFormatter{};
     var w = io.Writer.Allocating.init(allocator);
@@ -59,12 +61,19 @@ test JSONFormatter {
     try expectEqualStrings("help pls", obj.get("help").?.string);
     const labels = obj.get("labels") orelse return error.ZigTestFailing;
     try expect(labels == .array);
-    try expectEqual(1, labels.array.items.len);
+    try expectEqual(3, labels.array.items.len);
     const label = labels.array.items[0].object;
     try expectEqual(Value{ .bool = true }, label.get("primary"));
     try expectEqualStrings("some label", label.get("label").?.string);
-    try expect(label.get("start").? == .object);
-    try expect(label.get("end").? == .object);
+    const expected_ends = [_][2]i64{ .{ 1, 8 }, .{ 2, 6 }, .{ 2, 1 } };
+    for (labels.array.items, expected_ends) |item, end| {
+        const start_loc = item.object.get("start").?.object;
+        const end_loc = item.object.get("end").?.object;
+        try expectEqual(1, start_loc.get("line").?.integer);
+        try expectEqual(7, start_loc.get("column").?.integer);
+        try expectEqual(end[0], end_loc.get("line").?.integer);
+        try expectEqual(end[1], end_loc.get("column").?.integer);
+    }
 }
 
 const std = @import("std");
