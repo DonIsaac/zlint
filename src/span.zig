@@ -215,8 +215,8 @@ pub const LabeledSpan = struct {
             const len = self.span.span.len();
             const start = findLineColumn(self.source, start_offset);
             var end = findLineColumn(self.source[start_offset..], len);
+            if (end.line == 1) end.column += start.column - 1;
             end.line += start.line - 1;
-            end.column += start.column - 1;
 
             try jw.write(Repr{
                 .start = start,
