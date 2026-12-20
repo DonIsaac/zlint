@@ -28,32 +28,25 @@ on:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
 
-env:
-  BUN_VERSION: latest
-
 jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
       - run: bun install --frozen-lockfile
 
       - name: Oxfmt
-        run: bun fmt --check
+        run: bun run fmt --check
         
       - name: Oxlint
-        run: bunx oxlint@latest --format github -D correctness -D suspicious -D perf
+        run: bun run lint --format github
 
   check-vscode:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
       - name: Install Dependencies
         run: bun install --frozen-lockfile
       - name: Typecheck
@@ -65,8 +58,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
       - name: Install Dependencies
         run: bun install --frozen-lockfile
       - name: Typecheck

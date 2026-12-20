@@ -105,9 +105,9 @@ lint:
     zig fmt --check src test/harness build.zig build.zig.zon
     typos
     if [[ "$CI" ]]; then
-        bunx oxlint@latest --format github  -D correctness -D suspicious -D perf
+        bun run lint --format github
     else
-        bunx oxlint@latest -D correctness -D suspicious -D perf
+        bun run lint
     fi
 
 # Render a file's control flow graph into tmp/

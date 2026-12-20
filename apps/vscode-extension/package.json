@@ -28,7 +28,7 @@
     "all": "bun run build && bun package && bun install-extension"
   },
   "devDependencies": {
-    "@types/bun": "1.4.5",
+    "@types/bun": "1.5.0",
     "@types/vscode": "^1.146.0"
   },
   "contributes": {
