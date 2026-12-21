@@ -12,7 +12,7 @@ comments: CommentList.Slice,
 pub fn build(
     allocator: Allocator,
     source: [:0]const u8,
-) Allocator.Error!struct { Parse, tokenizer.TokenBundle.Stats } {
+) tokenizer.TokenizeError!struct { Parse, tokenizer.TokenBundle.Stats } {
     var token_bundle = try tokenizer.tokenize(
         allocator,
         source,

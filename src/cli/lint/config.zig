@@ -15,6 +15,9 @@ const ParentIterator = @import("../../io/parent_iterator.zig").ParentIterator;
 const fs = @import("../../io/fs.zig");
 const gitignore = @import("gitignore.zig");
 
+/// Largest `zlint.json` that will be read.
+pub const max_config_size = 1024 * 1024;
+
 /// Load the lint configuration. When `config_path` is given, that file is used
 /// directly and no directory walking happens. Otherwise, `zlint.json` is
 /// resolved by walking up the directory tree from `cwd`.
@@ -27,7 +30,7 @@ pub fn getLintConfig(
 ) !lint.Config.Managed {
     const cwd = Io.Dir.cwd();
     if (config_path) |config| {
-        const config_file = cwd.openFile(io, config, .{ .mode = .read_only }) catch |e| {
+        const config_file = fs.openRegular(io, cwd, config) catch |e| {
             err.* = ioDiagnostic(err_alloc, "Failed to open {s}: {s}", config, e);
             return e;
         };
@@ -66,7 +69,7 @@ fn resolveLintConfig(
         return e;
     };
     while (it.next()) |maybe_path_to_config| {
-        const file = Dir.openFileAbsolute(io, maybe_path_to_config, .{ .mode = .read_only }) catch |e| {
+        const file = fs.openRegular(io, Dir.cwd(), maybe_path_to_config) catch |e| {
             switch (e) {
                 error.FileNotFound => continue,
                 else => {
@@ -94,11 +97,11 @@ fn parseConfigFile(
 ) !lint.Config.Managed {
     const arena_alloc = arena.allocator();
 
-    const source = fs.readToEndAlloc(
+    const source = fs.readRegularToEndAlloc(
         config_file,
         io,
         arena_alloc,
-        std.math.maxInt(u32),
+        max_config_size,
         128,
     ) catch |e| {
         err.* = ioDiagnostic(err_alloc, "Failed to read {s}: {s}", config_path, e);
@@ -195,6 +198,7 @@ const customRuleMessages = std.StaticStringMap([]const u8).initComptime([_]struc
 });
 
 const t = std.testing;
+const testing = @import("../../io/testing.zig");
 
 test resolveLintConfig {
     const cwd = Dir.cwd();
@@ -415,4 +419,47 @@ test "getLintConfig reports parse errors in an explicit config file" {
     const expected_suffix = try path.join(t.allocator, &.{ "config-empty", "zlint.json" });
     defer t.allocator.free(expected_suffix);
     try t.expect(mem.endsWith(u8, err.source_name.?, expected_suffix));
+}
+
+fn expectConfigReadFailure(config_path: []const u8, want_error: anyerror, want_message: []const u8) !void {
+    var arena = ArenaAllocator.init(t.allocator);
+    defer arena.deinit();
+    var maybe_err: ?Error = null;
+    try t.expectError(want_error, getLintConfig(&arena, t.io, config_path, t.allocator, &maybe_err));
+    var err = maybe_err.?;
+    defer err.deinit(t.allocator);
+    try t.expectEqualStrings(want_message, err.message.borrow());
+    try t.expectEqualStrings("invalid-config", err.code);
+}
+
+test "getLintConfig rejects an oversized config" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const big = try t.allocator.alloc(u8, max_config_size + 1);
+    defer t.allocator.free(big);
+    @memset(big, ' ');
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "zlint.json", .data = big });
+    const config_path = try tmp.dir.realPathFileAlloc(t.io, "zlint.json", t.allocator);
+    defer t.allocator.free(config_path);
+
+    const msg = try std.fmt.allocPrint(t.allocator, "Failed to read {s}: FileTooBig", .{config_path});
+    defer t.allocator.free(msg);
+    try expectConfigReadFailure(config_path, error.FileTooBig, msg);
+}
+
+test "getLintConfig rejects a character device config" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    try expectConfigReadFailure("/dev/zero", error.NotRegularFile, "Failed to open /dev/zero: NotRegularFile");
+}
+
+test "getLintConfig rejects a FIFO config without hanging" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const fifo = try testing.makeFifo(t.allocator, t.io, tmp.dir, "zlint.json");
+    defer t.allocator.free(fifo);
+
+    const msg = try std.fmt.allocPrint(t.allocator, "Failed to open {s}: NotRegularFile", .{fifo});
+    defer t.allocator.free(msg);
+    try expectConfigReadFailure(fifo, error.NotRegularFile, msg);
 }
