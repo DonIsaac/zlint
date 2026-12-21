@@ -95,9 +95,12 @@ fn handoffWindows(self: *Self, alloc: Allocator) !void {
     helper_file.close(self.io);
     helper_file_open = false;
 
+    const powershell_path = try windowsPowerShellPath(alloc);
+    defer alloc.free(powershell_path);
+
     var child = std.process.spawn(self.io, .{
         .argv = &.{
-            "powershell.exe",
+            powershell_path,
             "-NoProfile",
             "-NonInteractive",
             "-ExecutionPolicy",
@@ -119,6 +122,15 @@ fn handoffWindows(self: *Self, alloc: Allocator) !void {
     std.os.windows.CloseHandle(child.id.?);
     child.id = null;
     self.staged.file_exists = false;
+}
+
+/// Absolute path to the system PowerShell, so a powershell.exe in the cwd is never run.
+fn windowsPowerShellPath(alloc: Allocator) ![]u8 {
+    if (comptime builtin.os.tag != .windows) unreachable;
+
+    const system_dir = try std.unicode.wtf16LeToWtf8Alloc(alloc, std.os.windows.getSystemDirectoryWtf16Le());
+    defer alloc.free(system_dir);
+    return path.join(alloc, &.{ system_dir, "WindowsPowerShell", "v1.0", "powershell.exe" });
 }
 
 const std = @import("std");
@@ -182,6 +194,19 @@ test "abandoned staged file is cleaned up without changing executable" {
         try t.expectEqualStrings("zlint", entry.name);
     }
     try t.expectEqual(@as(usize, 1), entry_count);
+}
+
+test "windowsPowerShellPath is absolute and under the system directory" {
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+
+    const powershell_path = try windowsPowerShellPath(t.allocator);
+    defer t.allocator.free(powershell_path);
+    const system_dir = try std.unicode.wtf16LeToWtf8Alloc(t.allocator, std.os.windows.getSystemDirectoryWtf16Le());
+    defer t.allocator.free(system_dir);
+
+    try t.expect(path.isAbsolute(powershell_path));
+    try t.expect(std.ascii.startsWithIgnoreCase(powershell_path, system_dir));
+    try t.expect(std.ascii.endsWithIgnoreCase(powershell_path, "\\WindowsPowerShell\\v1.0\\powershell.exe"));
 }
 
 test "Windows handoff replaces a file after its parent exits" {
