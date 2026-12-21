@@ -18,6 +18,14 @@ curl -fsSL https://raw.githubusercontent.com/DonIsaac/zlint/refs/heads/main/task
 Invoke-WebRequest -Uri "https://raw.githubusercontent.com/DonIsaac/zlint/refs/heads/main/tasks/install.ps1" | Invoke-Expression
 ```
 
+The scripts verify the downloaded binary against the SHA-256 digest GitHub publishes for the release before installing it, and abort on any mismatch.
+
+To additionally verify a binary's build provenance, use the [GitHub CLI](https://cli.github.com/):
+
+```sh
+gh attestation verify <path-to-zlint> --repo DonIsaac/zlint
+```
+
 ## Updating
 
 Update a direct binary installation to the latest stable release with:
