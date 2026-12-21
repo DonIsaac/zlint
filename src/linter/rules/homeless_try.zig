@@ -21,6 +21,13 @@
 //!     property: u32 = try std.heap.page_allocator.alloc(u8, 8),
 //!   };
 //! }
+//!
+//! fn qux() !void {
+//!   defer try std.fs.cwd().deleteFile("tmp.txt");
+//!   errdefer {
+//!     try std.fs.cwd().deleteFile("tmp.txt");
+//!   }
+//! }
 //! ```
 //!
 //! Examples of **correct** code for this rule:
@@ -30,8 +37,8 @@
 //! }
 //! ```
 //!
-//! Zig allows `try` in comptime scopes in or nested within functions. This rule
-//! does not flag these cases.
+//! Zig allows `try` in comptime blocks and expressions within functions, since
+//! returned errors become compile errors. This rule does not flag these cases.
 //! ```zig
 //! const std = @import("std");
 //! fn foo(x: u32) void {
@@ -39,6 +46,8 @@
 //!     // valid
 //!     try bar(x);
 //!   }
+//!   // also valid
+//!   _ = comptime try bar(1);
 //! }
 //! fn bar(x: u32) !void {
 //!   return if (x == 0) error.Unreachable else void;
@@ -60,13 +69,21 @@
 //! }
 //! ```
 //!
-//! Named aliases for error unions are resolved through the semantic model, so
-//! functions returning them are not flagged.
+//! Named aliases for error unions declared in the same file, including ones
+//! inside a container, are resolved, so functions returning them are not
+//! flagged.
 //! ```zig
 //! const Error = error{Oops};
 //! const Result = Error!void;
+//! const mod = struct {
+//!   pub const Result = Error!u32;
+//! };
 //! fn foo() Result {
 //!   try bar();
+//! }
+//! fn baz() mod.Result {
+//!   try bar();
+//!   return 1;
 //! }
 //! ```
 //!
@@ -96,6 +113,18 @@ fn notInFnDiagnostic(ctx: *LinterContext, node: Node.Index) Error {
     });
 }
 
+fn inDeferDiagnostic(ctx: *LinterContext, try_node: Node.Index, defer_node: Node.Index) Error {
+    const ast = ctx.ast();
+    const defer_token = ast.nodeMainToken(defer_node);
+    const keyword = ctx.semantic.tokenSlice(defer_token);
+    var e = ctx.diagnosticf("`try` cannot be used inside of `{s}` statements.", .{keyword}, .{
+        ctx.labelT(defer_token, "`{s}` statement is here.", .{keyword}),
+        ctx.labelT(ast.firstToken(try_node), "errors cannot be propagated from here.", .{}),
+    });
+    e.help = Cow.static("Handle the error with `catch` instead.");
+    return e;
+}
+
 // Rule metadata
 const HomelessTry = @This();
 pub const meta: Rule.Meta = .{
@@ -111,35 +140,60 @@ pub fn runOnNode(_: *const HomelessTry, wrapper: NodeWrapper, ctx: *LinterContex
     const node = wrapper.node;
     if (node.tag != Node.Tag.@"try") return;
 
-    const curr_scope = ctx.links().scopes.items[@intFromEnum(wrapper.idx)];
+    const curr_scope = ctx.links().scopes.items[@backingInt(wrapper.idx)];
     var it = ctx.scopes().iterParents(curr_scope);
 
     while (it.next()) |scope| {
         const flags = scope_flags[scope.int()];
-        // `try` is allowed in non-error returning comptime code; it causes
-        // a compilation error.
-        if (flags.s_comptime) return;
+        if (flags.isContainer()) break;
         const is_function_sig = flags.s_function and !flags.s_block;
         // functions create two scopes: one for the signature (binds params,
         // return type references symbols here) and one for the function body.
         // We want to check at the function signature level
-        if (is_function_sig) {
-            checkFnDecl(ctx, scope, wrapper.idx);
-            return;
-        } else if (flags.s_test) {
-            // test statements implicitly have !void signatures.
+        if (is_function_sig or flags.s_test) {
+            const body_node = ctx.scopes().scopes.items(.node)[scope.int()];
+            switch (classifyTry(ctx, wrapper.idx, body_node)) {
+                .deferred => |defer_node| ctx.report(inDeferDiagnostic(ctx, wrapper.idx, defer_node)),
+                // a returned error becomes a compile error, so the function
+                // need not return an error union.
+                .@"comptime" => {},
+                // test statements implicitly have !void signatures.
+                .runtime => if (is_function_sig) checkFnDecl(ctx, body_node, wrapper.idx),
+            }
             return;
         }
-        if (flags.isContainer()) break;
     }
 
     ctx.report(notInFnDiagnostic(ctx, wrapper.idx));
 }
 
-/// Max const/var alias hops to follow. Bounds recursion, so alias cycles
-/// (`const A = B; const B = A;`) terminate as `null` (unknown) instead of
-/// blowing the stack. No visited-set needed.
-const MAX_ALIAS_DEPTH: u8 = 8;
+const TryContext = union(enum) {
+    runtime,
+    @"comptime",
+    /// The innermost `defer` or `errdefer` containing the `try`.
+    deferred: Node.Index,
+};
+
+/// Classify a `try` by the AST between it and the function or test it is in.
+/// `defer` takes precedence, since `try` is never allowed there.
+fn classifyTry(ctx: *LinterContext, try_node: Node.Index, boundary: Node.Index) TryContext {
+    const tags = ctx.ast().nodes.items(.tag);
+    var in_comptime = false;
+    var it = ctx.links().iterParentIds(try_node);
+    while (it.next()) |id| {
+        if (id == boundary) break;
+        switch (tags[@backingInt(id)]) {
+            .@"defer", .@"errdefer" => return .{ .deferred = id },
+            .@"comptime" => in_comptime = true,
+            else => {},
+        }
+    }
+    return if (in_comptime) .@"comptime" else .runtime;
+}
+
+/// How many aliases and `mod.Foo` lookups to follow before giving up. This
+/// also stops alias cycles like `const A = B; const B = A;`.
+const MAX_RESOLVE_DEPTH: u8 = 8;
 
 /// Whether `node` is a type expression that can never be an error union.
 ///
@@ -187,52 +241,49 @@ fn isNeverErrorUnion(ctx: *LinterContext, node: Node.Index) bool {
     };
 }
 
-/// Classify a type node as an error union, following named `const`/`var`
-/// aliases through the semantic model.
+/// Is this return type an error union? Follows aliases declared in this
+/// file, like `Result` or `mod.Result`.
 ///
-/// - `true`  — is, or resolves through aliases to, an error union
-/// - `false` — definitively not an error union (a primitive, a fully resolved
-///             concrete type, or — at depth 0 only — a return type that is
-///             syntactically not an error union)
-/// - `null`  — not statically classifiable (unresolved identifier, or an alias
-///             chain we failed to follow to the end). Callers must treat this
-///             like `true` and stay silent.
+/// Returns null when we can't tell (imports, `Result(u32)`, `@This()`
+/// namespaces, too many aliases). Callers should stay quiet in that case.
 fn resolveAliasErrorUnion(ctx: *LinterContext, node: Node.Index, depth: u8) ?bool {
     const ast = ctx.ast();
 
     if (a.hasErrorUnion(ast, node)) return true;
-    if (a.getRightmostIdentifier(ctx, node)) |ident| {
-        if (std.mem.endsWith(u8, ident, "Error")) return true;
-    }
     // Structural type expressions that definitively cannot be an error union.
     // Without this, aliases like `const Self = @This();` or
     // `const Str = []const u8;` would fall into the conservative bail below
     // and silently lose real violations.
     if (isNeverErrorUnion(ctx, node)) return false;
 
-    // Field access (`mod.Result`), generic instantiation (`std.ArrayList(u8)`),
-    // conditional return types, other builtin calls. We don't evaluate types,
-    // so we can't rule out an error union.
-    //
-    // At depth 0 this is the return type as written: it is syntactically not an
-    // error union, so report it — that is what the rule has always done. Past
-    // depth 0 we're inside an alias chain we failed to follow, so bail rather
-    // than risk a false positive on a `.compiler` rule.
-    if (ast.nodeTag(node) != .identifier) return if (depth == 0) false else null;
+    switch (ast.nodeTag(node)) {
+        .identifier => {
+            const name = ctx.semantic.tokenSlice(ast.nodeMainToken(node));
+            // `anyerror` is an error set, so `try` is allowed.
+            if (std.mem.eql(u8, name, "anyerror")) return true;
+            // Other primitives are never in the symbol table (see the TODO in
+            // `Semantic/Builder.zig`), so they're a terminal "definitely not
+            // fallible".
+            if (builtins.isPrimitiveType(name)) return false;
+        },
+        // `if (c) A else B` can fail if either branch can. No `else` means
+        // `void`.
+        .if_simple, .@"if" => {
+            const if_full = ast.fullIf(node).?;
+            const then_eu = resolveAliasErrorUnion(ctx, if_full.ast.then_expr, depth) orelse return null;
+            const else_expr = if_full.ast.else_expr.unwrap() orelse return then_eu;
+            const else_eu = resolveAliasErrorUnion(ctx, else_expr, depth) orelse return null;
+            return then_eu or else_eu;
+        },
+        else => {},
+    }
 
-    // Primitives are never in the symbol table (see the TODO in
-    // `Semantic/Builder.zig`), so they're a terminal "definitely not fallible".
-    const name = ctx.semantic.tokenSlice(ast.nodeMainToken(node));
-    if (builtins.isPrimitiveType(name)) return false;
-
-    if (depth >= MAX_ALIAS_DEPTH) return null;
-    const init_node = a.resolveConstAlias(ctx, node) orelse return null;
-    return resolveAliasErrorUnion(ctx, init_node, depth + 1);
+    const decl_init = a.resolveDeclInit(MAX_RESOLVE_DEPTH, ctx, node, depth) orelse return null;
+    return resolveAliasErrorUnion(ctx, decl_init, depth + 1);
 }
 
-fn checkFnDecl(ctx: *LinterContext, scope: Scope.Id, try_node: Node.Index) void {
+fn checkFnDecl(ctx: *LinterContext, decl_node: Node.Index, try_node: Node.Index) void {
     const ast = ctx.ast();
-    const decl_node: Node.Index = ctx.scopes().scopes.items(.node)[scope.int()];
 
     if (ast.nodeTag(decl_node) != .fn_decl) {
         if (comptime util.IS_DEBUG) {
@@ -371,6 +422,53 @@ test HomelessTry {
         \\  }
         \\}
         ,
+        \\const std = @import("std");
+        \\fn foo(comptime n: u64, x: u64) bool {
+        \\  return x < comptime try std.math.powi(u64, 10, n);
+        \\}
+        ,
+        \\fn foo() void {
+        \\  const x = comptime blk: {
+        \\    break :blk try bar();
+        \\  };
+        \\  _ = x;
+        \\}
+        ,
+        \\fn foo() void {
+        \\  _ = comptime (try bar()) + 1;
+        \\}
+        ,
+        // functions and containers inside a `defer` are not part of it
+        \\fn foo() !void {
+        \\  defer {
+        \\    const S = struct {
+        \\      fn bar() !void {
+        \\        try baz();
+        \\      }
+        \\    };
+        \\    _ = S;
+        \\  }
+        \\}
+        ,
+        \\fn foo() !void {
+        \\  defer bar() catch {};
+        \\  errdefer bar() catch {};
+        \\  try bar();
+        \\}
+        ,
+        \\fn foo() !void {
+        \\  try bar();
+        \\  errdefer {
+        \\    const S = struct {
+        \\      fn baz() !void {
+        \\        try bar();
+        \\      }
+        \\    };
+        \\    _ = S;
+        \\  }
+        \\  try bar();
+        \\}
+        ,
         // conditional error union, or error union over a conditional
         \\const std = @import("std");
         \\pub fn push(list: std.array_list.Managed(u32), x: u32, comptime assume_capacity: bool) if(assume_capacity) void else Allocator.Error!void {
@@ -452,7 +550,7 @@ test HomelessTry {
         ,
         // aliases we cannot resolve stay silent rather than risk a false
         // positive
-        \\const mod = struct { pub const Result = error{A}!void; };
+        \\const mod = @import("mod.zig");
         \\const Result = mod.Result;
         \\fn bar() mod.Result { return error.A; }
         \\pub fn foo() Result {
@@ -465,6 +563,20 @@ test HomelessTry {
         \\fn bar() E!void { return error.A; }
         \\pub fn foo() E {
         \\  try bar();
+        \\}
+        ,
+        // `anyerror` is an error set too, directly or through an alias
+        \\fn bar() !void {}
+        \\pub fn foo() anyerror {
+        \\  try bar();
+        \\  return error.A;
+        \\}
+        ,
+        \\const E = anyerror;
+        \\fn bar() !void {}
+        \\pub fn foo() E {
+        \\  try bar();
+        \\  return error.A;
         \\}
         ,
         // aliases resolve from the scope of the reference, so the inner
@@ -493,6 +605,121 @@ test HomelessTry {
         \\var Result = E!void;
         \\fn bar() E!void { return error.A; }
         \\pub fn foo() Result {
+        \\  try bar();
+        \\}
+        ,
+        // imported, `@This()`, and generic return types are unresolvable, so
+        // they stay silent
+        \\const errs = @import("errs.zig");
+        \\fn work() !u32 { return 1; }
+        \\pub fn run() errs.Result {
+        \\  const x = try work();
+        \\  _ = x;
+        \\}
+        ,
+        \\const Self = @This();
+        \\const Result = void;
+        \\fn bar() !void {}
+        \\fn foo() Self.Result {
+        \\  try bar();
+        \\}
+        ,
+        \\fn Result(comptime T: type) type { return error{A}!T; }
+        \\fn bar() !void {}
+        \\fn foo() Result(u32) {
+        \\  try bar();
+        \\  return 1;
+        \\}
+        ,
+        \\const std = @import("std");
+        \\fn foo() std.array_list.Managed(u8) {
+        \\  _ = try std.heap.page_allocator.alloc(u8, 8);
+        \\}
+        ,
+        // a conditional return type is unresolvable if any branch is
+        \\const mod = @import("mod.zig");
+        \\const E = error{A};
+        \\fn bar() E!void { return error.A; }
+        \\pub fn foo(comptime c: bool) if (c) void else mod.Result {
+        \\  try bar();
+        \\}
+        ,
+        // declarations inside containers in the same file are resolved
+        \\const E = error{A};
+        \\const mod = struct { pub const Result = E!void; };
+        \\fn bar() E!void { return error.A; }
+        \\pub fn foo() mod.Result {
+        \\  try bar();
+        \\}
+        ,
+        \\const E = error{A};
+        \\fn bar() E!void { return error.A; }
+        \\const outer = struct {
+        \\  pub const inner = struct {
+        \\    const Inner = E!void;
+        \\    pub const Result = Inner;
+        \\  };
+        \\};
+        \\const alias = outer.inner;
+        \\pub fn foo() alias.Result {
+        \\  try bar();
+        \\}
+        ,
+        \\const E = error{A};
+        \\fn bar() E!void { return error.A; }
+        \\const mod = struct { pub const Result = error{A}; };
+        \\pub fn foo() mod.Result {
+        \\  try bar();
+        \\}
+        ,
+        \\const E = error{A};
+        \\fn bar() E!void { return error.A; }
+        \\pub fn foo() struct { const Result = E!void; }.Result {
+        \\  try bar();
+        \\}
+        ,
+        // only the container's own declarations are members, not locals
+        // inside its methods
+        \\const E = error{A};
+        \\fn bar() E!void { return error.A; }
+        \\const mod = struct {
+        \\  fn baz() void { const Result = void; _ = Result; }
+        \\  pub const Result = E!void;
+        \\};
+        \\pub fn foo() mod.Result {
+        \\  try bar();
+        \\}
+        ,
+        // unknown members, and namespaces that are not containers, stay
+        // silent
+        \\fn bar() !void {}
+        \\const mod = struct {};
+        \\pub fn foo() mod.Missing {
+        \\  try bar();
+        \\}
+        ,
+        \\fn bar() !void {}
+        \\const mod = if (true) struct { pub const Result = void; } else struct {};
+        \\pub fn foo() mod.Result {
+        \\  try bar();
+        \\}
+        ,
+        \\fn bar() !void {}
+        \\fn foo(x: anytype) @TypeOf(x).Result {
+        \\  try bar();
+        \\}
+        ,
+        // cyclic namespace aliases terminate
+        \\fn bar() !void {}
+        \\const A = A.B;
+        \\pub fn foo() A.B {
+        \\  try bar();
+        \\}
+        ,
+        \\fn bar() !void {}
+        \\const A = B.Inner;
+        \\const B = struct { const Inner = A; };
+        \\pub fn foo() A.C {
         \\  try bar();
         \\}
     };
@@ -530,6 +757,12 @@ test HomelessTry {
         \\  _ = try std.heap.page_allocator.alloc(u8, 8);
         \\}
         ,
+        \\fn bar() !void {}
+        \\fn foo() u1 {
+        \\  try bar();
+        \\  return 0;
+        \\}
+        ,
         // aliases to structural types are still definitively not fallible
         \\const std = @import("std");
         \\const Foo = struct { x: u32 };
@@ -551,17 +784,149 @@ test HomelessTry {
         \\  }
         \\};
         ,
-        // field-access return types are unresolvable, but still reported
+        \\fn bar() !void {}
+        \\fn foo(comptime c: bool) if (c) u32 {
+        \\  try bar();
+        \\}
+        ,
+        \\const std = @import("std");
+        \\const Result = void;
+        \\pub fn foo(comptime c: bool) if (c) Result else []const u8 {
+        \\  _ = try std.heap.page_allocator.alloc(u8, 8);
+        \\}
+        ,
+        // declarations inside containers in the same file are resolved
         \\const mod = struct { pub const Result = void; };
         \\fn bar() !void {}
         \\fn foo() mod.Result {
         \\  try bar();
         \\}
         ,
-        // generic instantiation, likewise
-        \\const std = @import("std");
-        \\fn foo() std.array_list.Managed(u8) {
-        \\  _ = try std.heap.page_allocator.alloc(u8, 8);
+        \\fn bar() !void {}
+        \\const outer = struct {
+        \\  pub const inner = struct {
+        \\    pub const Point = struct { x: u32 };
+        \\  };
+        \\};
+        \\const alias = outer.inner;
+        \\fn foo() alias.Point {
+        \\  try bar();
+        \\}
+        ,
+        // a name ending in `Error` is not an error set
+        \\const ParseError = struct { msg: []const u8 };
+        \\fn bar() !void {}
+        \\fn foo() ParseError {
+        \\  try bar();
+        \\}
+        ,
+        // `@"anyerror"` names a declaration, not the primitive error set
+        \\const @"anyerror" = void;
+        \\fn bar() !void { return error.A; }
+        \\fn foo() @"anyerror" {
+        \\  try bar();
+        \\}
+        ,
+        // `try` is never allowed outside a function, even at comptime
+        \\const x = comptime try bar();
+        ,
+        \\comptime {
+        \\  try bar();
+        \\}
+        ,
+        // `comptime` does not extend into nested functions
+        \\fn foo() void {
+        \\  _ = comptime struct {
+        \\    fn bar() void {
+        \\      try baz();
+        \\    }
+        \\  };
+        \\}
+        ,
+        \\fn foo() void {
+        \\  _ = comptime struct {
+        \\    x: u32 = try bar(),
+        \\  };
+        \\}
+        ,
+        // `try` is never allowed inside `defer` or `errdefer`
+        \\fn foo() !void {
+        \\  defer try bar();
+        \\}
+        ,
+        \\fn foo() !void {
+        \\  defer {
+        \\    try bar();
+        \\  }
+        \\}
+        ,
+        \\fn foo(x: bool) !void {
+        \\  defer {
+        \\    if (x) {
+        \\      try bar();
+        \\    }
+        \\  }
+        \\}
+        ,
+        \\fn foo() !void {
+        \\  errdefer try bar();
+        \\}
+        ,
+        \\fn foo() void {
+        \\  defer try bar();
+        \\}
+        ,
+        \\fn foo() void {
+        \\  defer comptime try bar();
+        \\}
+        ,
+        \\fn foo() void {
+        \\  comptime {
+        \\    defer try bar();
+        \\  }
+        \\}
+        ,
+        \\test "foo" {
+        \\  defer try bar();
+        \\}
+        ,
+        \\fn foo() !void {
+        \\  defer {
+        \\    defer try bar();
+        \\  }
+        \\}
+        ,
+        \\fn foo(xs: []const u32) !void {
+        \\  for (xs) |_| {
+        \\    bar() catch {
+        \\      defer try bar();
+        \\    };
+        \\  }
+        \\}
+        ,
+        // nested functions are checked on their own
+        \\fn foo() !void {
+        \\  defer {
+        \\    const S = struct {
+        \\      fn baz() void {
+        \\        try bar();
+        \\      }
+        \\    };
+        \\    _ = S;
+        \\  }
+        \\}
+        ,
+        \\comptime {
+        \\  defer try bar();
+        \\}
+        ,
+        \\fn foo() !void {
+        \\  defer {
+        \\    const S = struct {
+        \\      x: u32 = try bar(),
+        \\    };
+        \\    _ = S;
+        \\  }
         \\}
     };
 

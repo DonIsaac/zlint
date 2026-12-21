@@ -1,5 +1,5 @@
 ---
-rule: '{"name":"homeless-try","category":"compiler","default":"err","fix":{"kind":"none","dangerous":false}}'
+rule: '{"name":"homeless-try","category":"compiler","default":"err","fix":{"kind":"none","dangerous":false},"needs_cfg":false}'
 ---
 
 # `homeless-try`
@@ -31,6 +31,13 @@ fn bar() !void {
     property: u32 = try std.heap.page_allocator.alloc(u8, 8),
   };
 }
+
+fn qux() !void {
+  defer try std.fs.cwd().deleteFile("tmp.txt");
+  errdefer {
+    try std.fs.cwd().deleteFile("tmp.txt");
+  }
+}
 ```
 
 Examples of **correct** code for this rule:
@@ -41,8 +48,8 @@ fn foo() !void {
 }
 ```
 
-Zig allows `try` in comptime scopes in or nested within functions. This rule
-does not flag these cases.
+Zig allows `try` in comptime blocks and expressions within functions, since
+returned errors become compile errors. This rule does not flag these cases.
 
 ```zig
 const std = @import("std");
@@ -51,6 +58,8 @@ fn foo(x: u32) void {
     // valid
     try bar(x);
   }
+  // also valid
+  _ = comptime try bar(1);
 }
 fn bar(x: u32) !void {
   return if (x == 0) error.Unreachable else void;
@@ -73,14 +82,22 @@ fn bar() u32 {
 }
 ```
 
-Named aliases for error unions are resolved through the semantic model, so
-functions returning them are not flagged.
+Named aliases for error unions declared in the same file, including ones
+inside a container, are resolved, so functions returning them are not
+flagged.
 
 ```zig
 const Error = error{Oops};
 const Result = Error!void;
+const mod = struct {
+  pub const Result = Error!u32;
+};
 fn foo() Result {
   try bar();
+}
+fn baz() mod.Result {
+  try bar();
+  return 1;
 }
 ```
 

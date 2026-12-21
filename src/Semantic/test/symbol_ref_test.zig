@@ -77,7 +77,7 @@ test "symbols that are never referenced" {
     }
 }
 
-const RefTestCase = meta.Tuple(&[_]type{ [:0]const u8, Reference.Flags });
+const RefTestCase = @Tuple(&[_]type{ [:0]const u8, Reference.Flags });
 fn testRefsOnX(cases: []const RefTestCase) !void {
     for (cases) |case| {
         const source = case[0];
@@ -301,6 +301,129 @@ test "Reference flags - `x` - function calls and arguments" {
     });
 }
 
+test "Reference flags - `x` - member access" {
+    try testRefsOnX(&[_]RefTestCase{
+        .{
+            "const x = struct { const y = 1; }; const z = x.y;",
+            .{ .read = true, .member = true },
+        },
+        .{
+            "const x = struct { fn y() void {} }; fn z() void { x.y(); }",
+            .{ .call = true, .member = true },
+        },
+        .{
+            "const x = struct { const y = struct { fn z() void {} }; }; fn f() void { x.y.z(); }",
+            .{ .call = true, .member = true },
+        },
+        .{
+            "var x: struct { y: u32 } = .{ .y = 1 }; fn f() void { x.y = 2; }",
+            .{ .write = true, .member = true },
+        },
+        // `x` itself is called; its return value's member is accessed.
+        .{
+            "fn x() struct { y: u32 } { return .{ .y = 1 }; } const z = x().y;",
+            .{ .call = true },
+        },
+        // member flag does not leak into arguments of a call on the LHS.
+        .{
+            "const x = 1; fn f(a: u32) struct { y: u32 } { return .{ .y = a }; } const z = f(x).y;",
+            .{ .read = true },
+        },
+        // write context does not leak into arguments of a call on the LHS.
+        .{
+            "const x = 1; var s: struct { y: u32 } = undefined; fn f(_: u32) *@TypeOf(s) { return &s; } fn g() void { f(x).y = 1; }",
+            .{ .read = true },
+        },
+        // destructuring targets
+        .{
+            "var x: struct { y: u32 } = undefined; var z: u32 = 0; fn f() void { x.y, z = .{ 1, 2 }; }",
+            .{ .read = true, .member = true },
+        },
+        .{
+            "var x: ?struct { y: u32 } = undefined; var z: u32 = 0; fn f() void { x.?.y, z = .{ 1, 2 }; }",
+            .{ .read = true, .member = true },
+        },
+        .{
+            "var x: *u32 = undefined; var z: u32 = 0; fn f() void { x.*, z = .{ 1, 2 }; }",
+            .{ .read = true },
+        },
+        // `.?`, `.*`, and parentheses are transparent.
+        .{
+            "const S = struct { fn foo(_: S) void {} }; var x: ?S = null; fn f() void { x.?.foo(); }",
+            .{ .call = true, .member = true },
+        },
+        .{
+            "const S = struct { fn foo(_: S) void {} }; var x: *S = undefined; fn f() void { x.*.foo(); }",
+            .{ .call = true, .member = true },
+        },
+        .{
+            "const S = struct { fn foo(_: S) void {} }; var x: S = .{}; fn f() void { (x).foo(); }",
+            .{ .call = true, .member = true },
+        },
+        .{
+            "const S = struct { fn foo(_: S) void {} }; var x: ?*S = null; fn f() void { (x.?).*.foo(); }",
+            .{ .call = true, .member = true },
+        },
+        .{
+            "var x: ?struct { y: u32 } = null; fn f() u32 { return x.?.y; }",
+            .{ .read = true, .member = true },
+        },
+        // operands of a parenthesized expression are not member references.
+        .{
+            "const x: u32 = 1; const y = (x + 1).foo;",
+            .{ .read = true },
+        },
+        // `.?` / `.*` without a member access are not member references.
+        .{
+            "var x: ?u32 = null; fn f() u32 { return x.?; }",
+            .{ .read = true },
+        },
+    });
+}
+
+test "Reference flags - `x` - array access" {
+    try testRefsOnX(&[_]RefTestCase{
+        // array operand: element access is transparent
+        .{
+            "var x: [1]u32 = undefined; fn f() void { x[0] += 1; }",
+            .{ .read = true, .write = true },
+        },
+        .{
+            "var x: [1]*const fn () void = undefined; fn f() void { x[0](); }",
+            .{ .call = true },
+        },
+        .{
+            "const S = struct { fn foo(_: S) void {} }; var x: [1]S = undefined; fn f() void { x[0].foo(); }",
+            .{ .call = true, .member = true },
+        },
+        .{
+            "var x: [1]struct { y: u32 } = undefined; fn f() void { x[0].y = 1; }",
+            .{ .write = true, .member = true },
+        },
+        .{
+            "var x: [1]?struct { y: u32 } = undefined; fn f() u32 { return x[0].?.y; }",
+            .{ .read = true, .member = true },
+        },
+        // index is always a plain read
+        .{
+            "var arr: [1]u32 = undefined; const x = 0; fn f() u32 { return arr[x]; }",
+            .{ .read = true },
+        },
+        .{
+            "var arr: [1]u32 = undefined; const x = 0; fn f() void { arr[x] = 1; }",
+            .{ .read = true },
+        },
+        .{
+            "const S = struct { fn foo(_: S) void {} }; var arr: [1]S = undefined; const x = 0; fn f() void { arr[x].foo(); }",
+            .{ .read = true },
+        },
+        .{
+            "var arr: [1]struct { y: u32 } = undefined; const x = 0; fn f() void { arr[x].y = 1; }",
+            .{ .read = true },
+        },
+    });
+}
+
 test "Reference flags - `x` - type annotations" {
     try testRefsOnX(&[_]RefTestCase{
         .{
@@ -491,7 +614,7 @@ test "Reference flags - `x` - tuples" {
             \\};
             \\const Foo = struct { x.y, u32 };
             ,
-            .{ .type = true },
+            .{ .type = true, .member = true },
         },
         .{
             \\const x = u32;
@@ -594,7 +717,7 @@ test "Reference flags - `x` - container backing field access" {
             \\  _: u7,
             \\};
             ,
-            .{ .type = true },
+            .{ .type = true, .member = true },
         },
     });
 }
@@ -630,7 +753,7 @@ test "Reference flags - `x` - arrays, slices, etc" {
             ,
             .{ .type = true },
         },
-        // writing through an index: `x[i] = v` — LHS array-access visits the
+        // writing through an index: `x[i] = v` - LHS array-access visits the
         // receiver under the assignment's write flag, so `x` is recorded as a
         // write (not a read).
         .{
@@ -641,7 +764,7 @@ test "Reference flags - `x` - arrays, slices, etc" {
             ,
             .{ .write = true },
         },
-        // compound-assignment through an index: `x[i] += v` — LHS is both read
+        // compound-assignment through an index: `x[i] += v` - LHS is both read
         // and written.
         .{
             \\fn foo() void {
@@ -769,7 +892,11 @@ fn unresolvedNames(sem: *const Semantic, buf: [][]const u8) [][]const u8 {
 }
 
 test "unresolved references only contain identifiers with no binding" {
-    const source: [:0]const u8 = @embedFile("fixtures/unresolved_reference.zig");
+    const source =
+        \\const a = missing_symbol;
+        \\const b = later;
+        \\const later = 1;
+    ;
     var sem = try build(source);
     defer sem.deinit();
 
@@ -798,4 +925,59 @@ test "root-level references that resolve are never reported as unresolved" {
     try t.expectEqual(2, names.len);
     try t.expectEqualStrings("nope_one", names[0]);
     try t.expectEqualStrings("nope_two", names[1]);
+}
+
+test "arbitrary-width integer types resolve as primitives" {
+    const source =
+        \\fn f() u1 { return 0; }
+        \\const x: i2 = 0;
+        \\const y: u0 = 0;
+    ;
+    var sem = try build(source);
+    defer sem.deinit();
+
+    const references = sem.symbols.references;
+    try t.expectEqualDeep(&[_][]const u8{ "u1", "i2", "u0" }, references.items(.identifier));
+    for (references.items(.flags)) |flags| try t.expect(flags.primitive);
+    try t.expectEqual(0, sem.symbols.unresolved_references.items.len);
+}
+
+// The parser reports every `name,` field as tuple-like with `type_expr` pointing
+// at the name. Only structs have tuple fields; in enums and unions that
+// identifier is the member's name and must never be recorded as a reference.
+test "untyped enum and union members are declarations, not references" {
+    const Case = struct { src: [:0]const u8, members: []const []const u8, references: []const []const u8 };
+    const cases = [_]Case{
+        .{
+            .src = "const U = union(enum) { a, b: u32 };",
+            .members = &.{ "a", "b" },
+            .references = &.{"u32"},
+        },
+        // anonymous containers have no symbol of their own
+        .{
+            .src = "const S = struct { k: enum(u16) { x, y, _ } };",
+            .members = &.{ "k", "x", "y", "_" },
+            .references = &.{"u16"},
+        },
+        .{
+            .src = "const U = union(enum) { a: struct { u32, bool }, b };",
+            .members = &.{ "a", "b" },
+            .references = &.{ "u32", "bool" },
+        },
+    };
+
+    for (cases) |case| {
+        errdefer print("Source:\n\n{s}\n\n", .{case.src});
+        var sem = try build(case.src);
+        defer sem.deinit();
+
+        var members: std.ArrayList([]const u8) = .empty;
+        defer members.deinit(t.allocator);
+        for (sem.symbols.symbols.items(.flags), sem.symbols.symbols.items(.name)) |flags, name| {
+            if (flags.s_member) try members.append(t.allocator, name);
+        }
+        try t.expectEqualDeep(case.members, members.items);
+        try t.expectEqualDeep(case.references, sem.symbols.references.items(.identifier));
+        try t.expectEqual(0, sem.symbols.unresolved_references.items.len);
+    }
 }

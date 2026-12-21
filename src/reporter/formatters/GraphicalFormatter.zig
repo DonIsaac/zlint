@@ -79,10 +79,13 @@ fn renderContext(self: *GraphicalFormatter, w: *io.Writer, e: *Error) FormatErro
     // No source text means there are no lines to render a code frame for.
     if (src.len == 0) return;
 
+    // Mark it before sorting so the chosen label survives the reorder.
+    e.labels.items[e.primaryLabelIndex().?].primary = true;
     std.sort.insertion(LabeledSpan, e.labels.items, {}, labelsLt);
 
-    var alloc = std.heap.stackFallback(@sizeOf(ContextInfo) * 8, self.alloc);
-    var locations = std.array_list.Managed(ContextInfo).init(alloc.get());
+    var alloc_buf: [@sizeOf(ContextInfo) * 8]u8 = undefined;
+    var alloc: std.heap.BufferFirstAllocator = .init(&alloc_buf, self.alloc);
+    var locations = std.array_list.Managed(ContextInfo).init(alloc.allocator());
     defer locations.deinit();
 
     var largest_line_num: u32 = 0;
@@ -93,15 +96,9 @@ fn renderContext(self: *GraphicalFormatter, w: *io.Writer, e: *Error) FormatErro
     }
     const lineum_width = std.math.log10(largest_line_num);
 
-    const primary: ContextInfo = blk: {
-        for (locations.items) |loc| {
-            if (loc.span.primary) {
-                break :blk loc;
-            }
-        }
-        locations.items[0].span.primary = true;
-        break :blk locations.items[0];
-    };
+    const primary: ContextInfo = for (locations.items) |loc| {
+        if (loc.span.primary) break loc;
+    } else unreachable;
 
     try self.renderContextMasthead(w, e, lineum_width, primary);
 
@@ -909,7 +906,7 @@ fn dupeLf(alloc: std.mem.Allocator, s: []const u8) ![]u8 {
 }
 
 fn formatLabeledSpans(src_text: [:0]const u8, labels: []const LabeledSpan) ![]u8 {
-    var src = try Error.ArcStr.init(t.allocator, try t.allocator.dupeZ(u8, src_text));
+    var src = try Error.ArcStr.init(t.allocator, try t.allocator.dupeSentinel(u8, src_text, 0));
     defer src.deinit();
 
     var err = Error.newStatic("Switch statement has duplicate cases");

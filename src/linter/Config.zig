@@ -1,7 +1,19 @@
-rules: RulesConfig = .{},
-ignore: []const []const u8 = &[_][]const u8{},
+rules: RulesConfig = .default,
+ignore: glob.GlobSet = default_ignore,
 
 const Config = @This();
+
+const default_ignore: glob.GlobSet = .new(&[_]glob.Pattern{
+    "**/vendor",  "**/vendor/**",
+    "**/zig-out", "**/zig-out/**",
+    "**/zig-pkg", "**/zig-pkg/**",
+});
+
+pub const default: Config = .{
+    .rules = .default,
+    .ignore = default_ignore,
+};
+pub const empty: Config = .{ .rules = .empty, .ignore = default.ignore };
 
 pub const Managed = struct {
     /// should only be set if created from an on-disk config
@@ -21,38 +33,23 @@ pub fn intoManaged(self: Config, arena: *ArenaAllocator, path: ?[]const u8) Mana
     return Managed{ .config = self, .arena = arena, .path = path };
 }
 
-pub const DEFAULT: Config = .{
-    .rules = DEFAULT_RULES_CONFIG,
-};
-
-// default rules config lives here b/c RulesConfig is auto-generated
-const DEFAULT_RULES_CONFIG: RulesConfig = blk: {
-    var config: RulesConfig = .{};
-
-    for (@typeInfo(RulesConfig.Rules).@"struct".fields) |field| {
-        @field(config.rules, field.name) = .{ .severity = field.type.meta.default };
-    }
-
-    break :blk config;
-};
-
 pub fn jsonSchema(ctx: *Schema.Context) !Schema {
     var schema = try ctx.genSchemaInner(Config);
     var ignore = schema.object.properties.getPtr("ignore").?;
 
-    var default = try ctx.jsonArray(2);
-    try default.appendSlice(&[_]json.Value{
-        .{ .string = "vendor" },
-        .{ .string = "zig-out" },
-    });
+    var schemaDefault = try ctx.jsonArray(default_ignore.patterns.len);
+    for (default_ignore.patterns) |pattern| {
+        try schemaDefault.append(.{ .string = pattern });
+    }
     var c = ignore.common();
-    c.default = .{ .array = default };
-    c.description = "Files and folders to skip. Uses `startsWith` to check if files are ignored.\n\n`zig-out` and `vendor` are always ignored, as well as hidden folders.";
+    c.default = .{ .array = schemaDefault };
+    c.description = "Files and folders to skip, as glob patterns. Patterns are anchored to your project root, so use a `**/` prefix to match at any depth and a `/**` suffix to skip a folder's contents.\n\n`.gitignore` entries are honored as well, and are translated to equivalent globs.\n\n`zig-out`, `vendor`, and `zig-pkg` are always ignored, as well as hidden folders.";
 
     return schema;
 }
 
 const std = @import("std");
+const glob = @import("../io/glob.zig");
 const ArenaAllocator = std.heap.ArenaAllocator;
 const Allocator = std.mem.Allocator;
 const Schema = @import("../json.zig").Schema;
@@ -87,26 +84,36 @@ fn testConfig(source: []const u8, expected: RulesConfig) !void {
         return err;
     };
     defer actual.deinit();
-    const info = @typeInfo(RulesConfig.Rules);
-    inline for (info.@"struct".fields) |field| {
-        const expected_rule_config = @field(expected.rules, field.name);
-        const actual_rule_config = @field(actual.value.rules, field.name);
+    inline for (@typeInfo(RulesConfig.Rules).@"struct".field_names) |field_name| {
+        const expected_rule_config = @field(expected.rules, field_name);
+        const actual_rule_config = @field(actual.value.rules, field_name);
         // TODO: Test that configs are the same, once rule configuration is implemented.
         t.expectEqual(expected_rule_config.severity, actual_rule_config.severity) catch |err| {
-            print("Mismatched severity for rule '{s}':\n", .{field.name});
+            print("Mismatched severity for rule '{s}':\n", .{field_name});
             print("Expected:\n\n\t{any}\n\n", .{expected});
-            print("Actual:\n\n\t{any}\n", .{actual});
+            print("Actual:\n\n\t{any}\n", .{actual.value});
             return err;
         };
     }
 }
 
+fn withSeverities(overrides: anytype) RulesConfig {
+    const builtin = @import("builtin");
+    comptime std.debug.assert(builtin.is_test);
+
+    var config: RulesConfig = .default;
+    inline for (@typeInfo(@TypeOf(overrides)).@"struct".field_names) |field_name| {
+        @field(config.rules, field_name).severity = @field(overrides, field_name);
+    }
+    return config;
+}
+
 test "RulesConfig.jsonParse" {
-    try testConfig("{}", RulesConfig{ .rules = .{} });
+    try testConfig("{}", .default);
     try testConfig(
         \\{ "unsafe-undefined": "error" }
     ,
-        RulesConfig{ .rules = .{ .unsafe_undefined = .{ .severity = Severity.err } } },
+        withSeverities(.{ .unsafe_undefined = Severity.err }),
     );
     try testConfig(
         \\{
@@ -114,33 +121,33 @@ test "RulesConfig.jsonParse" {
         \\  "homeless-try": "error"
         \\}
     ,
-        RulesConfig{
-            .rules = .{
-                .unsafe_undefined = .{ .severity = Severity.off },
-                .homeless_try = .{ .severity = Severity.err },
-            },
-        },
+        withSeverities(.{
+            .unsafe_undefined = Severity.off,
+            .homeless_try = Severity.err,
+        }),
     );
     try testConfig(
         \\{ "unsafe-undefined": ["error"] }
     ,
-        RulesConfig{ .rules = .{ .unsafe_undefined = .{ .severity = Severity.err } } },
+        withSeverities(.{ .unsafe_undefined = Severity.err }),
     );
     try testConfig(
         \\{ "unsafe-undefined": ["error", {}] }
     ,
-        RulesConfig{ .rules = .{ .unsafe_undefined = .{ .severity = Severity.err } } },
+        withSeverities(.{ .unsafe_undefined = Severity.err }),
     );
     try testConfig(
         \\{ "unsafe-undefined": ["error", { "allow_arrays": true }] }
     ,
-        RulesConfig{ .rules = .{ .unsafe_undefined = .{ .severity = Severity.err } } },
+        withSeverities(.{ .unsafe_undefined = Severity.err }),
     );
     var cfg = builtin_rules.UnsafeUndefined{ .allow_arrays = false };
+    var expect_with_impl = withSeverities(.{ .unsafe_undefined = Severity.err });
+    expect_with_impl.rules.unsafe_undefined.rule_impl = @ptrCast(&cfg);
     try testConfig(
         \\{ "unsafe-undefined": ["error", { "allow_arrays": false }] }
     ,
-        RulesConfig{ .rules = .{ .unsafe_undefined = .{ .severity = Severity.err, .rule_impl = @ptrCast(&cfg) } } },
+        expect_with_impl,
     );
 
     {
@@ -154,5 +161,34 @@ test "RulesConfig.jsonParse" {
             &scanner,
             .{},
         ));
+    }
+}
+
+test "Config.jsonParse - omitted fields don't default to empty" {
+    inline for ([_][]const u8{
+        "{}",
+        \\{ "ignore": [] }
+        ,
+        \\{ "rules": {} }
+    }) |src| {
+        var actual = try json.parseFromSlice(Config, t.allocator, src, .{});
+        defer actual.deinit();
+        try t.expectEqualDeep(Config.default.rules, actual.value.rules);
+    }
+
+    inline for ([_][]const u8{
+        "{}",
+        \\{ "rules": {} }
+    }) |src| {
+        var actual = try json.parseFromSlice(Config, t.allocator, src, .{});
+        defer actual.deinit();
+        try t.expectEqualDeep(Config.default.ignore.patterns, actual.value.ignore.patterns);
+    }
+    {
+        var actual = try json.parseFromSlice(Config, t.allocator,
+            \\{ "ignore": [] }
+        , .{});
+        defer actual.deinit();
+        try t.expectEqual(@as(usize, 0), actual.value.ignore.patterns.len);
     }
 }

@@ -12,14 +12,14 @@ const print = std.debug.print;
 var buf: [1024]u8 = undefined;
 
 /// Build a Semantic from source, returning the raw Result so tests can
-/// inspect errors. Unlike `build`, this does not fail on analysis errors —
+/// inspect errors. Unlike `build`, this does not fail on analysis errors -
 /// callers are expected to assert on `result.hasErrors()` themselves.
 pub fn buildWithErrors(src: [:0]const u8) !Semantic.Builder.Result {
     var builder = Semantic.Builder.init(t.allocator);
     errdefer builder.deinit();
     var source = try Source.fromString(
         t.allocator,
-        try t.allocator.dupeZ(u8, src),
+        try t.allocator.dupeSentinel(u8, src, 0),
         try t.allocator.dupe(u8, "test.zig"),
     );
     defer source.deinit();
@@ -42,7 +42,7 @@ pub fn build(src: [:0]const u8) !Semantic {
     var builder = Semantic.Builder.init(t.allocator);
     var source = try Source.fromString(
         t.allocator,
-        try t.allocator.dupeZ(u8, src),
+        try t.allocator.dupeSentinel(u8, src, 0),
         try t.allocator.dupe(u8, "test.zig"),
     );
     defer source.deinit();

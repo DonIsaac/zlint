@@ -31,8 +31,16 @@ stdin: bool = false,
 fix: bool = false,
 /// Like `--fix`, but also enable potentially dangerous fixes.
 fix_dangerously: bool = false,
+/// Path to your ZLint config file.
+///
+/// By default, ZLint walks up your directory tree from your cwd and looks for a
+/// `zlint.json` file.
+config: ?[]const u8 = null,
 /// Positional arguments
 args: std.ArrayList([]const u8) = .empty,
+
+/// Arg iterators on these platforms free their strings on `deinit`.
+const needs_copy = util.IS_WINDOWS or (builtin.os.tag == .wasi and !builtin.link_libc);
 
 pub const usage =
     \\Usage: zlint [options] [<dirs>]
@@ -43,6 +51,7 @@ const help =
     \\  update             Download and install the latest stable release
     \\
     \\Options:
+    \\-c, --config <path> ZLint json configuration file. Overrides searching behavior
     \\--print-ast <file>  Parse a file and print its AST as JSON
     \\--print-cfg <file>  Analyze a file and print its control flow graph as Graphviz DOT
     \\--cfg-decls         Include top-level decl initializers in --print-cfg output
@@ -82,7 +91,9 @@ fn parse(alloc: Allocator, io: std.Io, args_iter: anytype, err: ?*Error) ParseEr
     while (argv.next()) |arg| {
         if (arg.len == 0) continue;
         if (arg[0] != '-') {
-            try opts.args.append(alloc, arg);
+            const owned = try own(alloc, arg);
+            errdefer if (needs_copy) alloc.free(owned);
+            try opts.args.append(alloc, owned);
             continue;
         }
         if (eq(arg, "--fix")) {
@@ -122,16 +133,32 @@ fn parse(alloc: Allocator, io: std.Io, args_iter: anytype, err: ?*Error) ParseEr
             opts.print_cfg = true;
         } else if (eq(arg, "--cfg-decls")) {
             opts.cfg_decls = true;
+        } else if (eq(arg, "-c") or eq(arg, "--config")) {
+            const config: []const u8 = argv.next() orelse {
+                if (err) |e| {
+                    e.* = Error.fmt(alloc, "{s} requires a path to a zlint config file.", .{arg}) catch @panic("OOM");
+                }
+                return error.InvalidArg;
+            };
+            if (config.len == 0 or config[0] == '-') {
+                if (err) |e| {
+                    e.* = Error.fmt(alloc, "{s} requires a path to a zlint config file.", .{arg}) catch @panic("OOM");
+                }
+                return error.InvalidArgValue;
+            }
+            const owned = try own(alloc, config);
+            if (needs_copy) if (opts.config) |prev| alloc.free(prev);
+            opts.config = owned;
         } else if (eq(arg, "-h") or eq(arg, "--help") or eq(arg, "--hlep") or eq(arg, "-help")) {
             var buf: [512]u8 = undefined;
-            var writer = std.Io.File.stdout().writer(io, &buf);
+            var writer = std.Io.File.stdout().writerStreaming(io, &buf);
             var stdout = &writer.interface;
-            defer stdout.flush() catch @panic("failed to flush writer");
 
             try stdout.writeAll(usage);
             try stdout.writeAll(util.NEWLINE ++ util.NEWLINE);
             try stdout.writeAll(help);
             try stdout.writeAll(util.NEWLINE);
+            try stdout.flush();
             std.process.exit(0);
         } else if (eq(arg, "--")) {
             continue;
@@ -147,7 +174,15 @@ fn parse(alloc: Allocator, io: std.Io, args_iter: anytype, err: ?*Error) ParseEr
 }
 
 pub fn deinit(self: *Options, alloc: std.mem.Allocator) void {
+    if (needs_copy) {
+        for (self.args.items) |arg| alloc.free(arg);
+        if (self.config) |config| alloc.free(config);
+    }
     self.args.deinit(alloc);
+}
+
+inline fn own(alloc: Allocator, arg: []const u8) ![]const u8 {
+    return if (comptime needs_copy) alloc.dupe(u8, arg) else arg;
 }
 
 inline fn eq(arg: anytype, name: @TypeOf(arg)) bool {
@@ -158,6 +193,7 @@ const FORMAT_NAMES: []const u8 = "default, graphical, ascii, json, github, gh";
 
 const Options = @This();
 const std = @import("std");
+const builtin = @import("builtin");
 const util = @import("util");
 const Allocator = std.mem.Allocator;
 const formatter = @import("zlint").report.formatter;
@@ -171,11 +207,11 @@ test parse {
 
     const src_list: List = brk: {
         const items = &[_][]const u8{"src"};
-        break :brk List{ .items = @constCast(items), .capacity = items.len };
+        break :brk .fromOwnedSlice(@constCast(items));
     };
     const src_test_list: List = brk: {
         const items = &[_][]const u8{ "src", "test" };
-        break :brk List{ .items = @constCast(items), .capacity = items.len };
+        break :brk .fromOwnedSlice(@constCast(items));
     };
 
     const test_cases = [_]Case{
@@ -207,10 +243,10 @@ test parse {
         defer opts.deinit(t.allocator);
 
         // Reflective so a newly added option is covered the moment it exists.
-        inline for (@typeInfo(Options).@"struct".fields) |field| {
-            if (comptime std.mem.eql(u8, field.name, "args")) continue;
-            t.expectEqual(@field(expected, field.name), @field(opts, field.name)) catch |e| {
-                std.debug.print("^ field '{s}' of `{s}`\n", .{ field.name, test_case[0] });
+        inline for (@typeInfo(Options).@"struct".field_names) |field_name| {
+            if (comptime std.mem.eql(u8, field_name, "args")) continue;
+            t.expectEqual(@field(expected, field_name), @field(opts, field_name)) catch |e| {
+                std.debug.print("^ field '{s}' of `{s}`\n", .{ field_name, test_case[0] });
                 return e;
             };
         }
@@ -241,4 +277,78 @@ test "ascii format" {
     var opts = try parse(t.allocator, t.io, argv, null);
     defer opts.deinit(t.allocator);
     try t.expectEqual(formatter.Kind.ascii, opts.format);
+}
+
+test "--config" {
+    const cases = [_][]const u8{
+        "zlint --config zlint.json",
+        "zlint -c zlint.json",
+        "zlint -c zlint.json src",
+    };
+    for (cases) |case| {
+        const argv = std.mem.splitScalar(u8, case, ' ');
+        var opts = try parse(t.allocator, t.io, argv, null);
+        defer opts.deinit(t.allocator);
+        t.expectEqualStrings("zlint.json", opts.config orelse "") catch |e| {
+            std.debug.print("^ for `{s}`\n", .{case});
+            return e;
+        };
+    }
+}
+
+test "--config with a nested path" {
+    const argv = std.mem.splitScalar(u8, "zlint --config config/custom.json src", ' ');
+    var opts = try parse(t.allocator, t.io, argv, null);
+    defer opts.deinit(t.allocator);
+    try t.expectEqualStrings("config/custom.json", opts.config.?);
+    try t.expectEqual(1, opts.args.items.len);
+    try t.expectEqualStrings("src", opts.args.items[0]);
+}
+
+test "--config without a value" {
+    const cases = [_]struct { []const u8, anyerror }{
+        .{ "zlint --config", error.InvalidArg },
+        .{ "zlint -c", error.InvalidArg },
+        // a flag-looking value is a missing value, not a path
+        .{ "zlint --config --fix", error.InvalidArgValue },
+        .{ "zlint -c -V", error.InvalidArgValue },
+    };
+    for (cases) |case| {
+        var err: Error = undefined;
+        const argv = std.mem.splitScalar(u8, case[0], ' ');
+        t.expectError(case[1], parse(t.allocator, t.io, argv, &err)) catch |e| {
+            std.debug.print("^ for `{s}`\n", .{case[0]});
+            return e;
+        };
+        defer err.deinit(t.allocator);
+        try t.expect(std.mem.indexOf(u8, err.message.borrow(), "requires a path") != null);
+    }
+}
+
+test "parsed arguments outlive the argument iterator" {
+    const vector: std.process.Args.Vector = if (comptime util.IS_WINDOWS)
+        std.unicode.utf8ToUtf16LeStringLiteral("zlint.exe --config ignored.json --config custom-config.json src")
+    else if (comptime std.process.Args.Vector == void)
+        return error.SkipZigTest
+    else
+        &.{ "zlint", "--config", "ignored.json", "--config", "custom-config.json", "src" };
+
+    var opts = try parseArgv(t.allocator, t.io, .{ .vector = vector }, null);
+    defer opts.deinit(t.allocator);
+    try t.expectEqualStrings("custom-config.json", opts.config.?);
+    try t.expectEqual(1, opts.args.items.len);
+    try t.expectEqualStrings("src", opts.args.items[0]);
+}
+
+test "parse errors free copied arguments" {
+    const vector: std.process.Args.Vector = if (comptime util.IS_WINDOWS)
+        std.unicode.utf8ToUtf16LeStringLiteral("zlint.exe src --config")
+    else if (comptime std.process.Args.Vector == void)
+        return error.SkipZigTest
+    else
+        &.{ "zlint", "src", "--config" };
+
+    var err: Error = undefined;
+    try t.expectError(error.InvalidArg, parseArgv(t.allocator, t.io, .{ .vector = vector }, &err));
+    err.deinit(t.allocator);
 }

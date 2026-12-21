@@ -1,12 +1,12 @@
 const std = @import("std");
 const builtin = @import("builtin");
-pub const RUNTIME_SAFETY = builtin.mode != .ReleaseFast;
-pub const IS_DEBUG = builtin.mode == .Debug;
+pub const RUNTIME_SAFETY = builtin.mode != .fast;
+pub const IS_DEBUG = builtin.mode == .debug;
 pub const IS_TEST = builtin.is_test;
 pub const IS_WINDOWS = builtin.target.os.tag == .windows;
 pub const NEWLINE = if (IS_WINDOWS) "\r\n" else "\n";
 
-pub const @"inline": std.builtin.CallingConvention = if (IS_DEBUG) .@"inline" else .auto;
+pub const @"inline": std.lang.CallingConvention = if (IS_DEBUG) .@"inline" else .auto;
 
 pub const env = @import("util/env.zig");
 pub const NominalId = @import("util/id.zig").NominalId;
@@ -38,6 +38,7 @@ pub fn isWhitespace(c: u8) bool {
 /// assumed to be true by the compiler, which will lead to strange program
 /// behavior.
 pub inline fn assert(condition: bool, comptime fmt: []const u8, args: anytype) void {
+    @disableInstrumentation();
     if (comptime IS_DEBUG) {
         if (!condition) std.debug.panic(fmt, args);
     } else {
@@ -49,6 +50,7 @@ pub inline fn assert(condition: bool, comptime fmt: []const u8, args: anytype) v
 /// Unlike `assert`, `debugAssert` will not trigger undefined behavior for
 /// `false` conditions in release builds.
 pub inline fn debugAssert(condition: bool, comptime fmt: []const u8, args: anytype) void {
+    @disableInstrumentation();
     if (!condition) {
         @branchHint(.cold); // panic sets .cold, but that's lost in release builds.
         if (comptime IS_DEBUG) std.debug.panic(fmt, args);
@@ -56,12 +58,9 @@ pub inline fn debugAssert(condition: bool, comptime fmt: []const u8, args: anyty
 }
 
 pub inline fn assertUnsafe(condition: bool) void {
-    if (comptime IS_DEBUG) {
-        if (!condition) @panic("assertion failed");
-    } else {
-        @setRuntimeSafety(IS_DEBUG);
-        if (!condition) unreachable;
-    }
+    @setRuntimeSafety(IS_DEBUG);
+    @disableInstrumentation();
+    return std.debug.assert(condition);
 }
 
 test {

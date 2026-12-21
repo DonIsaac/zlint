@@ -1,7 +1,7 @@
 //! Control flow graph for a single source file.
 //!
 //! Blocks are flat and globally id'd across the file, like `Scope.Tree`. Each
-//! belongs to exactly one `Container` — a function body, `test` block,
+//! belongs to exactly one `Container` - a function body, `test` block,
 //! `comptime` block, or top-level decl initializer.
 //!
 //! Explicit successor edge lists are the single source of truth. Predecessors
@@ -193,7 +193,7 @@ pub const BasicBlock = struct {
     };
 };
 
-/// Describes why a block ends. Edges — not this — are the source of truth for
+/// Describes why a block ends. Edges - not this - are the source of truth for
 /// successors; this is descriptive metadata for rules.
 pub const Terminator = struct {
     kind: Kind,
@@ -280,19 +280,19 @@ pub const Edge = struct {
         // zig fmt: on
 
         pub inline fn isBranch(self: Kind) bool {
-            return @intFromEnum(self) & branch_mask != 0;
+            return @backingInt(self) & branch_mask != 0;
         }
 
         pub inline fn isCleanup(self: Kind) bool {
-            return @intFromEnum(self) & cleanup_mask != 0;
+            return @backingInt(self) & cleanup_mask != 0;
         }
 
         pub inline fn isJump(self: Kind) bool {
-            return @intFromEnum(self) & jump_mask != 0;
+            return @backingInt(self) & jump_mask != 0;
         }
 
         pub inline fn isUnreachable(self: Kind) bool {
-            return @intFromEnum(self) & unreachable_mask != 0;
+            return @backingInt(self) & unreachable_mask != 0;
         }
     };
 };

@@ -124,8 +124,9 @@ pub const Reporter = struct {
         self.stats.recordErrors(errors);
         if (errors.len == 0) return;
 
-        var stackalloc = std.heap.stackFallback(1024, alloc);
-        const allocator = stackalloc.get();
+        var stackalloc_buf: [1024]u8 = undefined;
+        var stackalloc: std.heap.BufferFirstAllocator = .init(&stackalloc_buf, alloc);
+        const allocator = stackalloc.allocator();
 
         var w = try std.Io.Writer.Allocating.initCapacity(allocator, 256);
         defer w.deinit();
@@ -214,13 +215,18 @@ const Stats = struct {
                 else => {},
             }
         }
-        _ = self.num_files.fetchAdd(1, .acquire);
-        _ = self.num_errors.fetchAdd(num_errors, .acquire);
-        _ = self.num_warnings.fetchAdd(num_warnings, .acquire);
+        _ = self.num_files.fetchAdd(1, .monotonic);
+        _ = self.num_errors.fetchAdd(num_errors, .monotonic);
+        _ = self.num_warnings.fetchAdd(num_warnings, .monotonic);
+    }
+
+    pub fn recordFailure(self: *Stats) void {
+        _ = self.num_files.fetchAdd(1, .monotonic);
+        _ = self.num_errors.fetchAdd(1, .monotonic);
     }
 
     pub fn recordSuccess(self: *Stats) void {
-        _ = self.num_files.fetchAdd(1, .acquire);
+        _ = self.num_files.fetchAdd(1, .monotonic);
     }
 
     /// Get the number of linted files. Only call this after all files have been

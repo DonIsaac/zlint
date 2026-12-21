@@ -171,10 +171,7 @@ pub fn build(builder: *SemanticBuilder, source: [:0]const u8) SemanticError!Resu
         0 => builder._semantic.symbols.unresolved_references = .empty,
         1 => {
             const unresolved = try builder._unresolved_references.curr().toOwnedSlice(builder._gpa);
-            builder._semantic.symbols.unresolved_references = .{
-                .items = unresolved,
-                .capacity = unresolved.len,
-            };
+            builder._semantic.symbols.unresolved_references = .fromOwnedSlice(unresolved);
         },
         else => std.debug.panic("Expected 0 or 1 frame, got {d}", .{unresolved_frame_count}),
     }
@@ -215,7 +212,7 @@ pub fn deinit(self: *SemanticBuilder) void {
 /// functions, reducing unnecessary branching and stack pointer pushes.
 fn visit(self: *SemanticBuilder, node_id: NodeIndex) SemanticError!void {
     if (node_id == .root) return;
-    if (@intFromEnum(node_id) >= self.AST().nodes.len) {
+    if (@backingInt(node_id) >= self.AST().nodes.len) {
         @branchHint(.cold);
         return;
     }
@@ -515,10 +512,10 @@ fn visitNode(self: *SemanticBuilder, node_id: NodeIndex) SemanticError!void {
             }
             return;
         },
-        .@"defer" => {
+        .@"defer", .@"errdefer" => {
             const body = ast.nodeData(node_id).node;
             if (self.cfg()) |c| {
-                try c.pushCleanup(self._gpa, body, false);
+                try c.pushCleanup(self._gpa, body, tag == .@"errdefer");
                 const prev = c.enterOrphan();
                 defer c.exitOrphan(prev);
                 return self.visit(body);
@@ -548,9 +545,8 @@ fn visitNode(self: *SemanticBuilder, node_id: NodeIndex) SemanticError!void {
             }
             return;
         },
-        .@"errdefer" => return self.visitErrdefer(node_id),
 
-        // binary ops — .node_and_node
+        // binary ops - .node_and_node
         .equal_equal,
         .bang_equal,
         .less_than,
@@ -561,7 +557,6 @@ fn visitNode(self: *SemanticBuilder, node_id: NodeIndex) SemanticError!void {
         .mul,
         .div,
         .mod,
-        .array_mult,
         .mul_wrap,
         .mul_sat,
         .add,
@@ -580,7 +575,6 @@ fn visitNode(self: *SemanticBuilder, node_id: NodeIndex) SemanticError!void {
         .bool_and,
         .bool_or,
         .array_type,
-        .array_access,
         .switch_range,
         .error_union,
         => {
@@ -588,6 +582,7 @@ fn visitNode(self: *SemanticBuilder, node_id: NodeIndex) SemanticError!void {
             try self.visit(left);
             return self.visit(right);
         },
+        .array_access => return self.visitArrayAccess(node_id),
 
         .@"orelse" => {
             const lhs, const rhs = ast.nodeData(node_id).node_and_node;
@@ -613,7 +608,7 @@ fn visitNode(self: *SemanticBuilder, node_id: NodeIndex) SemanticError!void {
             return self.visitOptional(right);
         },
 
-        // .node_and_extra — visit the node child only
+        // .node_and_extra - visit the node child only
         .array_type_sentinel => return self.visit(ast.nodeData(node_id).node_and_extra[0]),
     }
 }
@@ -752,9 +747,17 @@ fn visitErrorSetDecl(self: *SemanticBuilder, node_id: NodeIndex) !void {
 ///   bar: u32    // <-- This is a container field. It is always Symbol.Visibility.public.
 /// };            //     It is added to Foo's member table.
 /// ```
-fn visitContainerField(self: *SemanticBuilder, node_id: NodeIndex, field: full.ContainerField) !void {
-    // This is a tuple field, e.g. `a` in `const Foo = struct { a, b };`
-    if (field.ast.tuple_like and self.currentContainerSymbolFlags().s_struct) {
+fn visitContainerField(self: *SemanticBuilder, node_id: NodeIndex, parsed: full.ContainerField) !void {
+    const ast = self.AST();
+    const scope_flags = self.scopeTree().scopes.items(.flags)[self.currentScope().int()];
+
+    // Use the scope, not the container symbol: anonymous containers share
+    // their enclosing declaration's symbol.
+    var field = parsed;
+    if (scope_flags.s_enum or scope_flags.s_union) field.convertToNonTupleLike(ast);
+
+    // e.g. `u32` in `const Foo = struct { u32, bool };`
+    if (field.ast.tuple_like) {
         if (comptime util.IS_DEBUG) assert(field.ast.align_expr == .none);
 
         try self.visitOptionalType(field.ast.type_expr);
@@ -762,10 +765,9 @@ fn visitContainerField(self: *SemanticBuilder, node_id: NodeIndex, field: full.C
         return;
     }
 
-    const main_token = self.AST().nodeMainToken(node_id);
     // main_token points to the field name
     // NOTE: container fields are always public
-    const identifier = self.expectToken(main_token, .identifier);
+    const identifier = self.expectToken(ast.nodeMainToken(node_id), .identifier);
 
     try self.declareMemberSymbol(.{
         .identifier = identifier,
@@ -775,7 +777,6 @@ fn visitContainerField(self: *SemanticBuilder, node_id: NodeIndex, field: full.C
         },
     });
     try self.visitOptional(field.ast.align_expr);
-    const scope_flags = self.scopeTree().getScope(self.currentScope()).flags;
     if (!scope_flags.s_enum) {
         try self.visitOptionalType(field.ast.type_expr);
     }
@@ -907,7 +908,7 @@ fn visitAssignDestructure(
             });
         } else {
             // Destructuring allows arbitrary lvalue expressions: identifiers (`_`, existing
-            // names), field access, indexing, etc. Match plain `=` — LHS is a write, not a read.
+            // names), field access, indexing, etc. Match plain `=` - LHS is a write, not a read.
             try self.visitAssignmentTarget(var_id);
         }
     }
@@ -931,8 +932,11 @@ fn visitAssignmentTarget(self: *SemanticBuilder, node_id: NodeIndex) SemanticErr
             try self.visit(left);
             try self.visit(right);
         },
-        .field_access => try self.visitAssignmentTargetReadOperand(ast.nodeData(node_id).node_and_token[0]),
-        .deref => try self.visitAssignmentTargetReadOperand(ast.nodeData(node_id).node),
+        .field_access => {
+            const lhs = ast.nodeData(node_id).node_and_token[0];
+            try self.visitAssignmentTargetReadOperand(lhs, isMemberBase(ast, lhs));
+        },
+        .deref => try self.visitAssignmentTargetReadOperand(ast.nodeData(node_id).node, false),
         .grouped_expression, .unwrap_optional => {
             try self.visitAssignmentTarget(ast.nodeData(node_id).node_and_token[0]);
         },
@@ -946,12 +950,13 @@ fn visitAssignmentTarget(self: *SemanticBuilder, node_id: NodeIndex) SemanticErr
     }
 }
 
-fn visitAssignmentTargetReadOperand(self: *SemanticBuilder, node_id: NodeIndex) SemanticError!void {
+fn visitAssignmentTargetReadOperand(self: *SemanticBuilder, node_id: NodeIndex, member: bool) SemanticError!void {
     const prev = self.takeReferenceFlags();
     defer self._curr_reference_flags = prev;
     self._curr_reference_flags.read = true;
     self._curr_reference_flags.write = false;
     self._curr_reference_flags.call = false;
+    self._curr_reference_flags.member = member;
     try self.visit(node_id);
 }
 
@@ -979,8 +984,45 @@ fn visitIdentifier(self: *SemanticBuilder, node_id: NodeIndex) !void {
 }
 
 fn visitFieldAccess(self: *SemanticBuilder, node_id: NodeIndex) callconv(util.@"inline") !void {
-    // TODO: record references
-    return self.visit(self.getNodeData(node_id).node_and_token[0]);
+    // TODO: record a reference for the field name itself
+    const lhs = self.getNodeData(node_id).node_and_token[0];
+    const prev = self._curr_reference_flags;
+    defer self._curr_reference_flags = prev;
+    self._curr_reference_flags.member = isMemberBase(self.AST(), lhs);
+    return self.visit(lhs);
+}
+
+fn visitArrayAccess(self: *SemanticBuilder, node_id: NodeIndex) !void {
+    const ast = self.AST();
+    const array, const index = ast.nodeData(node_id).node_and_node;
+    const prev = self._curr_reference_flags;
+    defer self._curr_reference_flags = prev;
+
+    // Element access uses the array's flags (`x[0] = 1` writes `x`).
+    try self.visit(array);
+
+    self._curr_reference_flags = .{ .read = true };
+    try self.visit(index);
+}
+
+/// Whether references in `node` are on a symbol whose field is being
+/// accessed. `.?`, `.*`, `[i]`, and parentheses are transparent.
+///
+/// ```zig
+/// foo.bar;    // `foo` is a member reference
+/// foo.?.bar;  // `foo` is a member reference
+/// foo[i].bar; // `foo` is a member reference
+/// foo().bar;  // `foo` is not; it is called
+/// ```
+fn isMemberBase(ast: *const Ast, node: NodeIndex) bool {
+    var curr = node;
+    while (true) switch (ast.nodeTag(curr)) {
+        .identifier, .field_access => return true,
+        .unwrap_optional, .grouped_expression => curr = ast.nodeData(curr).node_and_token[0],
+        .deref => curr = ast.nodeData(curr).node,
+        .array_access => curr = ast.nodeData(curr).node_and_node[0],
+        else => return false,
+    };
 }
 
 fn visitSlice(self: *SemanticBuilder, _: NodeIndex, slice: full.Slice) !void {
@@ -1304,34 +1346,6 @@ fn visitCatch(self: *SemanticBuilder, node_id: NodeIndex) !void {
     if (self.cfg()) |c| c.endBranch(self._gpa, branch);
 }
 
-/// `errdefer expr`, `errdefer |payload| expr`.
-///
-/// The payload is an error capture scoped to the deferred expression. `Ast`
-/// stores it as `opt_token_and_node[0]`, pointing directly at the identifier —
-/// the grammar is `KEYWORD_errdefer Payload? BlockExprStatement`, so no `*` is
-/// possible.
-fn visitErrdefer(self: *SemanticBuilder, node_id: NodeIndex) !void {
-    const payload, const expr = self.getNodeData(node_id).opt_token_and_node;
-
-    var orphan: Cfg.BasicBlock.Id.Optional = .none;
-    if (self.cfg()) |c| {
-        try c.pushCleanup(self._gpa, expr, true);
-        orphan = c.enterOrphan();
-    }
-    defer if (self.cfg()) |c| c.exitOrphan(orphan);
-
-    const identifier = payload.unwrap() orelse return self.visit(expr);
-
-    try self.enterScope(.{});
-    defer self.exitScope();
-    _ = try self.declareSymbol(.{
-        .declaration_node = node_id,
-        .identifier = try self.assertToken(identifier, .identifier),
-        .flags = .{ .s_payload = true, .s_const = true },
-    });
-    return self.visit(expr);
-}
-
 /// Derive `Symbol.Flags` for a function from its `extern`/`export`/`inline`
 /// modifier. `inline`/`noinline` contribute nothing.
 fn fnProtoFlags(self: *const SemanticBuilder, fn_proto: full.FnProto) Symbol.Flags {
@@ -1355,7 +1369,7 @@ fn visitFnProto(self: *SemanticBuilder, _: NodeIndex, fn_proto: full.FnProto) !v
     defer self._curr_symbol_flags = prev_symbol_flags;
 
     // Bind the fn's name in the *enclosing* scope, before pushing the parameter
-    // scope — otherwise `extern fn puts(...) c_int;` is only visible to its own
+    // scope - otherwise `extern fn puts(...) c_int;` is only visible to its own
     // parameter list. Mirrors `visitFnDecl`.
     if (fn_proto.name_token) |name_token| {
         _ = try self.bindSymbol(.{
@@ -1497,6 +1511,7 @@ fn visitCall(self: *SemanticBuilder, node_id: NodeIndex, call: full.Call) !void 
     // visit each param
     {
         self._curr_reference_flags.read = true;
+        self._curr_reference_flags.write = false;
         self._curr_reference_flags.call = false;
         defer self._curr_reference_flags = prev;
         for (call.ast.params) |arg| {
@@ -1671,7 +1686,7 @@ fn enterNode(self: *SemanticBuilder, node_id: NodeIndex) !void {
     const curr_scope = self.currentScope();
     self.links().setParent(node_id, curr_node);
     self.links().setScope(node_id, curr_scope);
-    if (self.cfg()) |c| self.links().blocks.items[@intFromEnum(node_id)] = c.curr;
+    if (self.cfg()) |c| self.links().blocks.items[@backingInt(node_id)] = c.curr;
     try self._node_stack.append(self._gpa, node_id);
 }
 
@@ -1693,7 +1708,7 @@ fn _checkForNodeLoop(self: *SemanticBuilder, node_id: NodeIndex) void {
             break;
         }
     }
-    self.assertCtx(!is_loop, "Invariant violation: Node {d} is already on the stack", .{@intFromEnum(node_id)});
+    self.assertCtx(!is_loop, "Invariant violation: Node {d} is already on the stack", .{@backingInt(node_id)});
 }
 
 inline fn enterContainerSymbol(self: *SemanticBuilder, symbol_id: Symbol.Id) Allocator.Error!void {
@@ -1847,7 +1862,7 @@ fn recordReference(self: *SemanticBuilder, opts: CreateReference) SemanticError!
     var is_primitive = false;
     if (reference.symbol == .none) {
         // TODO: add primitives to the symbol table and bind them here.
-        is_primitive = builtins.isPrimitiveType(identifier) or builtins.isPrimitiveValue(identifier);
+        is_primitive = std.zig.primitives.isPrimitive(identifier);
         reference.flags.primitive = is_primitive;
     }
 
@@ -1861,8 +1876,9 @@ fn resolveReferencesInCurrentScope(
     self: *SemanticBuilder,
     query: Semantic.BindingQuery,
 ) Allocator.Error!void {
-    var stacka = std.heap.stackFallback(64, self._gpa);
-    const stack = stacka.get();
+    var stacka_buf: [64]u8 = undefined;
+    var stacka: std.heap.BufferFirstAllocator = .init(&stacka_buf, self._gpa);
+    const stack = stacka.allocator();
     //
     const curr = self._unresolved_references.curr();
     const parent = self._unresolved_references.parent();
@@ -2080,9 +2096,9 @@ inline fn getNodeData(self: *const SemanticBuilder, node_id: NodeIndex) Node.Dat
 /// - If `node_id` is out of bounds.
 inline fn getNode(self: *const SemanticBuilder, node_id: NodeIndex) Node {
     if (node_id == .root) @panic("attempted to access null node");
-    assert(@intFromEnum(node_id) < self.AST().nodes.len);
+    assert(@backingInt(node_id) < self.AST().nodes.len);
 
-    return self.AST().nodes.get(@intFromEnum(node_id));
+    return self.AST().nodes.get(@backingInt(node_id));
 }
 
 /// Get a node by its ID, returning `null` if its the root node (which acts as null).
@@ -2094,13 +2110,13 @@ inline fn maybeGetNode(self: *const SemanticBuilder, node_id: NodeIndex) ?Node {
         if (node_id == .root) return null;
         const len = self.AST().nodes.len;
         self.assertCtx(
-            @intFromEnum(node_id) < len,
+            @backingInt(node_id) < len,
             "Cannot get node: id {d} is out of bounds ({d})",
-            .{ @intFromEnum(node_id), len },
+            .{ @backingInt(node_id), len },
         );
     }
 
-    return self.AST().nodes.get(@intFromEnum(node_id));
+    return self.AST().nodes.get(@backingInt(node_id));
 }
 
 /// Returns `token` if it has the expected tag, or `null` if it doesn't.
@@ -2202,7 +2218,7 @@ fn debugNodeStack(self: *const SemanticBuilder) void {
                     std.mem.trim(u8, source[(source.len - 64)..source.len], &std.ascii.whitespace),
                 },
             ) catch @panic("Out of memory") else source;
-        print("  - [{d}, {d}:{d}] {any} - {s}\n", .{ @intFromEnum(id), loc.line, loc.column, tag, snippet });
+        print("  - [{d}, {d}:{d}] {any} - {s}\n", .{ @backingInt(id), loc.line, loc.column, tag, snippet });
         if (!mem.eql(u8, source, snippet)) {
             self._gpa.free(snippet);
         }
@@ -2234,7 +2250,6 @@ fn printScopeStack(self: *const SemanticBuilder) void {
     }
 }
 
-const builtins = @import("builtins.zig");
 const Semantic = @import("../Semantic.zig");
 const Scope = Semantic.Scope;
 const Symbol = Semantic.Symbol;
