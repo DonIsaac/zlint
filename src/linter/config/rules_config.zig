@@ -2,7 +2,10 @@ const std = @import("std");
 const json = std.json;
 const meta = std.meta;
 const mem = std.mem;
+const Severity = @import("../../Error.zig").Severity;
 const Schema = @import("../../json.zig").Schema;
+const all_rules = @import("../all_rules.zig");
+const Rule = @import("../rule.zig").Rule;
 
 const Allocator = std.mem.Allocator;
 
@@ -70,13 +73,68 @@ pub const RulesConfig = struct {
         return .{ .rules = rules };
     }
 
+    /// What a severity override applies to: one rule, a category, or `all`.
+    pub const Target = union(enum) {
+        /// Every rule outside of `nursery`.
+        all,
+        category: Rule.Category,
+        rule: Rule.Id,
+
+        pub fn parse(name: []const u8) ?Target {
+            return by_name.get(name);
+        }
+
+        fn matches(self: Target, id: Rule.Id, category: Rule.Category) bool {
+            return switch (self) {
+                .all => category != .nursery,
+                .category => |c| c == category,
+                .rule => |rule_id| rule_id == id,
+            };
+        }
+
+        /// `all`, every category, and every rule name, in one lookup.
+        const by_name: std.StaticStringMap(Target) = blk: {
+            const categories = @typeInfo(Rule.Category).@"enum".field_names;
+            const reserved = 1 + categories.len;
+            var kvs: [reserved + all_rules.all.len]struct { []const u8, Target } = undefined;
+            kvs[0] = .{ "all", .all };
+            for (categories, 1..) |name, i| {
+                kvs[i] = .{ name, .{ .category = @field(Rule.Category, name) } };
+            }
+
+            @setEvalBranchQuota(100 * reserved * all_rules.all.len);
+            for (all_rules.all, 0..) |RuleImpl, i| {
+                const name = RuleImpl.meta.name;
+                // `initComptime` does not reject duplicate keys
+                for (kvs[0..reserved]) |kv| if (mem.eql(u8, name, kv[0])) {
+                    @compileError("rule name '" ++ name ++ "' collides with a severity target");
+                };
+                kvs[reserved + i] = .{ name, .{ .rule = Rule.Id.new(i) } };
+            }
+            break :blk .initComptime(kvs);
+        };
+    };
+
+    pub const Override = struct {
+        target: Target,
+        severity: Severity,
+    };
+
+    /// Changes severity only. Each rule's options are left as configured.
+    pub fn setSeverity(self: *RulesConfig, target: Target, severity: Severity) void {
+        inline for (@typeInfo(Rules).@"struct".field_names, 0..) |field_name, i| {
+            const category = @FieldType(Rules, field_name).meta.category;
+            if (target.matches(.new(i), category)) @field(self.rules, field_name).severity = severity;
+        }
+    }
+
     pub fn jsonSchema(ctx: *Schema.Context) !Schema {
         const info = @typeInfo(RulesConfig.Rules).@"struct";
         var obj = try ctx.object(info.field_types.len);
-        inline for (info.field_types) |Rule| {
-            var prop_schema: Schema = try Rule.jsonSchema(ctx);
-            prop_schema.common().default = .{ .string = Rule.meta.default.asSlice() };
-            obj.properties.putAssumeCapacityNoClobber(Rule.name, prop_schema);
+        inline for (info.field_types) |RuleConfigImpl| {
+            var prop_schema: Schema = try RuleConfigImpl.jsonSchema(ctx);
+            prop_schema.common().default = .{ .string = RuleConfigImpl.meta.default.asSlice() };
+            obj.properties.putAssumeCapacityNoClobber(RuleConfigImpl.name, prop_schema);
         }
         obj.common.description = "Configure which rules are enabled and how.";
 
