@@ -14,7 +14,6 @@ const { HOME } = process.env
  */
 export class BinaryService extends EventEmitter<void> implements Disposable {
   private zlintPath: string | undefined
-  private version: string | undefined
   #onConfigChange: Disposable
 
   constructor(
@@ -30,7 +29,6 @@ export class BinaryService extends EventEmitter<void> implements Disposable {
     this.#onConfigChange = configService.event(this.onConfigChange, this)
     // use empty string to avoid shape transitions
     this.zlintPath = ''
-    this.version = ''
   }
 
   /**
@@ -69,7 +67,6 @@ export class BinaryService extends EventEmitter<void> implements Disposable {
     const version = await this.getZLintVersion(newPath)
     this.log.appendLine('found zlint version: ' + version)
     this.zlintPath = newPath
-    this.version = version
     this.fire()
   }
 

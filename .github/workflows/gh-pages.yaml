@@ -5,9 +5,6 @@ on:
     branches:
       - main
 
-env:
-  BUN_VERSION: latest
-
 jobs:
   deploy:
     runs-on: ubuntu-latest
@@ -18,8 +15,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: ${{ env.BUN_VERSION }}
 
       - name: bun install
         run: bun install --frozen-lockfile
@@ -39,4 +34,3 @@ jobs:
       #   working-directory: apps/site
       #   env:
       #     USE_SSH: true
-        

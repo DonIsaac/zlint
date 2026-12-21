@@ -105,6 +105,7 @@ const builtin_rules = @import("builtin_rules.zig");
 const print = std.debug.print;
 const json = std.json;
 const Severity = @import("../Error.zig").Severity;
+const Rule = @import("rule.zig").Rule;
 
 fn testConfig(source: []const u8, expected: RulesConfig) !void {
     var scanner = json.Scanner.initCompleteInput(t.allocator, source);
@@ -198,6 +199,94 @@ test "RulesConfig.jsonParse" {
             &scanner,
             .{},
         ));
+    }
+}
+
+const Categories = std.EnumSet(Rule.Category);
+
+/// Asserts that rules in `categories` have `severity` and all others keep
+/// their default.
+fn expectSeverities(actual: RulesConfig, comptime categories: Categories, severity: Severity) !void {
+    inline for (@typeInfo(RulesConfig.Rules).@"struct".field_names) |field_name| {
+        const RuleConfigImpl = @FieldType(RulesConfig.Rules, field_name);
+        const meta = RuleConfigImpl.meta;
+        const expected = if (comptime categories.contains(meta.category)) severity else meta.default;
+        t.expectEqual(expected, @field(actual.rules, field_name).severity) catch |err| {
+            print("^ rule '{s}' ({t})\n", .{ meta.name, meta.category });
+            return err;
+        };
+    }
+}
+
+test "RulesConfig.setSeverity - rule" {
+    const target = RulesConfig.Target.parse("unsafe-undefined").?;
+    var config: RulesConfig = .default;
+    config.setSeverity(target, .err);
+    try t.expectEqualDeep(withSeverities(.{ .unsafe_undefined = Severity.err }), config);
+}
+
+test "RulesConfig.setSeverity - category" {
+    inline for (@typeInfo(Rule.Category).@"enum".field_names) |category_name| {
+        const category = @field(Rule.Category, category_name);
+        inline for (.{ Severity.off, Severity.warning, Severity.err }) |severity| {
+            var config: RulesConfig = .default;
+            config.setSeverity(.{ .category = category }, severity);
+            try expectSeverities(config, .initOne(category), severity);
+        }
+    }
+}
+
+test "RulesConfig.setSeverity - all skips nursery" {
+    inline for (.{ Severity.off, Severity.warning, Severity.err }) |severity| {
+        var config: RulesConfig = .default;
+        config.setSeverity(.all, severity);
+        try expectSeverities(config, comptime Categories.initOne(.nursery).complement(), severity);
+    }
+}
+
+test "RulesConfig.setSeverity - options survive" {
+    var parsed = try json.parseFromSlice(RulesConfig, t.allocator,
+        \\{ "line-length": ["error", { "max_length": 20 }] }
+    , .{});
+    defer parsed.deinit();
+    var config = parsed.value;
+    const rule_impl = config.rules.line_length.rule_impl;
+
+    config.setSeverity(.{ .category = .style }, .off);
+    try t.expectEqual(Severity.off, config.rules.line_length.severity);
+    config.setSeverity(RulesConfig.Target.parse("line-length").?, .warning);
+
+    try t.expectEqual(Severity.warning, config.rules.line_length.severity);
+    try t.expectEqual(rule_impl, config.rules.line_length.rule_impl);
+    const line_length: *const builtin_rules.LineLength = @ptrCast(@alignCast(rule_impl));
+    try t.expectEqual(20, line_length.max_length);
+}
+
+test "RulesConfig.Target.parse" {
+    try t.expectEqual(RulesConfig.Target.all, RulesConfig.Target.parse("all").?);
+    inline for (@typeInfo(Rule.Category).@"enum".field_names) |name| {
+        try t.expectEqual(
+            RulesConfig.Target{ .category = @field(Rule.Category, name) },
+            RulesConfig.Target.parse(name).?,
+        );
+    }
+    try t.expectEqual(
+        RulesConfig.Target{ .rule = Rule.getIdFor("unsafe-undefined").? },
+        RulesConfig.Target.parse("unsafe-undefined").?,
+    );
+
+    for ([_][]const u8{ "nope", "", "All", "Correctness", "unsafe_undefined", "unsafe-undefined " }) |name| {
+        t.expectEqual(null, RulesConfig.Target.parse(name)) catch |err| {
+            print("^ for '{s}'\n", .{name});
+            return err;
+        };
+    }
+}
+
+test "Rule.Id is the index of its field in RulesConfig.Rules" {
+    inline for (@typeInfo(RulesConfig.Rules).@"struct".field_names, 0..) |field_name, i| {
+        const RuleConfigImpl = @FieldType(RulesConfig.Rules, field_name);
+        try t.expectEqual(i, Rule.getIdFor(RuleConfigImpl.name).?.int());
     }
 }
 

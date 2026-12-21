@@ -2,17 +2,17 @@
   {
     "name": "zig",
     "repo_url": "https://codeberg.org/ziglang/zig",
-    "hash": "9e21007069c1ec4f42d50cd220f72c43be411601"
+    "hash": "dba3bf9e64ab8c473e25be79ff34f564543424de"
   },
   {
     "name": "lightpanda",
     "repo_url": "https://github.com/lightpanda-io/browser",
-    "hash": "240f6b81a5d948301cc2c21bbef6d8c5580da09d"
+    "hash": "d5b273c4c777f89a0ce9917b875bc56d70762d1b"
   },
   {
     "name": "ghostty",
     "repo_url": "https://github.com/ghostty-org/ghostty",
-    "hash": "107f44866c1af539f44f72a636c742fc1f604543"
+    "hash": "e92100b9874c33aa8a1d6b27304a19758ca42e04"
   },
   {
     "name": "nullclaw",
