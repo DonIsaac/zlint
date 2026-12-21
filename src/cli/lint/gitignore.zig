@@ -1,3 +1,6 @@
+/// Largest `.gitignore` that will be read. Bigger files are ignored.
+pub const max_gitignore_size = 1024 * 1024;
+
 pub const Search = enum {
     /// Beside the config file, which marks the project root.
     beside_config,
@@ -31,14 +34,22 @@ fn tryOpen(allocator: Allocator, io: std.Io, root: Dir, dirname_: ?[]const u8) A
         const stackalloc = stackfb.allocator();
         const gitignore_path = try path.join(stackalloc, &[_][]const u8{ dirname, ".gitignore" });
         defer stackalloc.free(gitignore_path);
-        return Dir.openFileAbsolute(io, gitignore_path, .{ .mode = .read_only }) catch return null;
+        return openGitignore(io, gitignore_path) catch return null;
     }
 
     var it = ParentIterator(4096).fromDir(io, root, ".gitignore") catch return null;
     while (it.next()) |candidate| {
-        return Dir.openFileAbsolute(io, candidate, .{ .mode = .read_only }) catch continue;
+        return openGitignore(io, candidate) catch continue;
     }
     return null;
+}
+
+/// Open a `.gitignore`, warning (and failing) if it is not a regular file.
+fn openGitignore(io: std.Io, gitignore_path: []const u8) !std.Io.File {
+    return fs.openRegular(io, Dir.cwd(), gitignore_path) catch |e| {
+        if (e == error.NotRegularFile) log.warn("ignoring {s}: not a regular file", .{gitignore_path});
+        return e;
+    };
 }
 
 /// Try to read the contents of a `.gitignore` and add its entries to `config`'s
@@ -61,12 +72,18 @@ pub fn readGitignore(config: *lint.Config.Managed, io: std.Io, root: Dir, search
     var gitignore_file = try tryOpen(allocator, io, root, dirname_) orelse return;
     defer gitignore_file.close(io);
 
-    const gitignore = try fs.readToEndAlloc(gitignore_file, io, allocator, std.math.maxInt(u32), 128);
+    const gitignore = fs.readRegularToEndAlloc(gitignore_file, io, allocator, max_gitignore_size, 128) catch |e| switch (e) {
+        error.OutOfMemory => return e,
+        else => {
+            log.warn("ignoring .gitignore: {s}", .{@errorName(e)});
+            return;
+        },
+    };
     errdefer allocator.free(gitignore);
     var it = Spliterator.init(gitignore);
 
     // count lines to pre-allocate enough memory
-    var lines: u32 = 0;
+    var lines: usize = 0;
     while (it.next()) |_| lines += 1;
     if (lines == 0) return;
     it.iter.reset();
@@ -161,6 +178,7 @@ const zlint = @import("zlint");
 const fs = @import("../../io/fs.zig");
 const ParentIterator = @import("../../io/parent_iterator.zig").ParentIterator;
 
+const log = std.log.scoped(.gitignore);
 const Allocator = std.mem.Allocator;
 const mem = std.mem;
 const path = std.fs.path;
