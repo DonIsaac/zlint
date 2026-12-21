@@ -1,47 +1,51 @@
-//! Which files zlint picks up, from the user's point of view.
+//! Tests for the lint command, written from the user's point of view.
 //!
-//! Each test lays out a project in a tmpdir, runs `FileFilter` over it, and
-//! asserts on the exact set of files selected. Nothing is parsed, so fixture
-//! files can be empty.
+//! Most of these check which files get linted. Each one builds a small project
+//! in a temp directory and compares the files zlint picks to an expected list.
+//! Nothing gets parsed, so the files can be empty. The tests at the bottom run
+//! the full command and check its output.
 //!
-//! Assertions describe the behavior documented in
-//! `apps/site/docs/configuration/ignore.md` and `zlint.schema.json`, *not*
-//! whatever zlint happens to do today. Cases zlint doesn't satisfy yet are
-//! wrapped in `todo()`.
+//! Tests describe the documented behavior (see
+//! `apps/site/docs/configuration/ignore.md` and `zlint.schema.json`), not
+//! necessarily what zlint does today. Known gaps are wrapped in `todo()`.
 
 const std = @import("std");
-const Fixture = @import("Fixture.zig");
+const Config = @import("zlint").lint.Config;
+const Rule = @import("zlint").rule.Rule;
 const walk = @import("../../io/Walker.zig");
+const Options = @import("../Options.zig");
+const gitignore = @import("../lint/gitignore.zig");
 const FileFilter = @import("../lint/visitor.zig").FileFilter;
 const lint_command = @import("../lint_command.zig");
-const gitignore = @import("../lint/gitignore.zig");
-const Config = @import("zlint").lint.Config;
+const Fixture = @import("Fixture.zig");
 
+const RulesConfig = Config.RulesConfig;
 const t = std.testing;
 const Allocator = std.mem.Allocator;
 
-/// A test scenario that needs fixing. Fails if the test passes.
+/// Marks a known bug. The test is skipped while it fails, and fails once it
+/// passes so you remember to remove the `todo()`.
 fn todo(comptime why: []const u8, result: anyerror!void) !void {
     result catch |e| switch (e) {
         error.TestExpectedEqual => return error.SkipZigTest,
-        // the fixture or the walk broke; that's a real failure, not a todo
+        // any other error is a real failure
         else => return e,
     };
     std.debug.print("\nthis passes now; drop the todo(): {s}\n", .{why});
     return error.TodoIsFixed;
 }
 
-/// A project on disk, plus how zlint was invoked in it.
+/// A project on disk, and the command line zlint is run with.
 const Project = struct {
     files: []const Fixture.File,
     /// The `ignore` array in `zlint.json`.
     ignore: []const []const u8 = &.{},
-    /// Paths passed on the command line. Empty means "the whole project".
+    /// Paths passed on the command line. Empty means the whole project.
     args: []const []const u8 = &.{},
 };
 
-/// Assert that linting `project` lints exactly `expected` and nothing else.
-/// Order doesn't matter; paths are relative to the project root.
+/// Checks that zlint lints exactly the files in `expected`, in any order.
+/// Paths are relative to the project root.
 fn expectLints(project: Project, expected: []const []const u8) !void {
     var fixture = try Fixture.new(t.io, project.files);
     defer fixture.deinit();
@@ -49,10 +53,9 @@ fn expectLints(project: Project, expected: []const []const u8) !void {
     var arena = std.heap.ArenaAllocator.init(t.allocator);
     defer arena.deinit();
 
-    // A project with a `.gitignore` is read the way a real run reads it.
-    // `.nearest_from_root` walks *up* from the project root, and fixtures live
-    // under the repo's own `.zig-cache`, so a fixture without one of its own
-    // would silently inherit zlint's.
+    // Only look for a .gitignore if the project has one. That search walks up
+    // from the project root, and projects live inside this repo's .zig-cache,
+    // so it would otherwise find zlint's own .gitignore.
     var ignore = project.ignore;
     if (hasGitignore(project.files)) {
         var config = Config.default.intoManaged(&arena, null);
@@ -81,7 +84,7 @@ fn hasGitignore(files: []const Fixture.File) bool {
     return false;
 }
 
-/// Collects the files `lint` would send to the linter, instead of linting them.
+/// Records the files that would be linted, without linting them.
 const ListSink = struct {
     allocator: Allocator,
     files: std.ArrayListUnmanaged([]u8) = .empty,
@@ -91,14 +94,11 @@ const ListSink = struct {
     }
 };
 
-/// Every file `lint` would send to the linter if it were run from `root` with
-/// `targets` on the command line, in visit order. Paths are relative to `root`;
-/// the slice and its contents are owned by `alloc`.
+/// Returns the files zlint would lint if run from `root` with `targets` on the
+/// command line. Paths are relative to `root`, and the caller owns them.
 ///
-/// This is discovery without a `LintService`, stdout, or a process-wide cwd. It
-/// mirrors `lintTargets` in `lint_command.zig`: a `.zig` target is linted as
-/// named, anything else is opened as a directory and walked with the same
-/// `FileFilter`.
+/// Uses the same rules as `lintTargets` in `lint_command.zig`, but needs no
+/// `LintService` and doesn't depend on the process's cwd.
 fn collectLintTargets(
     alloc: Allocator,
     io: std.Io,
@@ -149,10 +149,8 @@ fn collectLintTargets(
 }
 
 fn expectSameFiles(expected: []const []const u8, found: [][]u8) !void {
-    // Walk order is filesystem-dependent, and paths are joined with the native
-    // separator. Neither is a behavior worth pinning: `glob.match` treats `/`
-    // and `\\` alike (see `isSeparator` in io/glob.zig), so patterns written
-    // with `/` work on every platform.
+    // Walk order and path separators vary by platform. Neither changes which
+    // files match, since globs treat `/` and `\\` the same.
     for (found) |f| std.mem.replaceScalar(u8, f, std.fs.path.sep, '/');
     std.mem.sort([]u8, found, {}, lessThan([]u8));
 
@@ -282,9 +280,8 @@ test "ignore does not skip sibling directories that share a prefix" {
 // =============================================================================
 // .gitignore
 //
-// "ZLint respects .gitignore files by default; no files ignored by git will be
-// linted." Entries are appended to `ignore` verbatim and then matched as globs,
-// so these tests really ask whether gitignore syntax survives that trip.
+// zlint copies .gitignore entries into `ignore` and matches them as globs.
+// These tests check that each kind of gitignore entry still works after that.
 // =============================================================================
 
 test "respects a plain directory name in gitignore" {
@@ -338,7 +335,7 @@ test "a negated entry does not resurrect an ignored directory" {
     } }, &.{ "src/keep.zig", "src/main.zig" });
 }
 
-// git re-includes nothing under an excluded folder; zlint honors the negation.
+// git can't re-include a file inside an ignored directory, but zlint can.
 test "a negation reaching into an ignored directory re-includes only what it names" {
     try expectLints(.{ .files = &.{
         .{ .path = ".gitignore", .contents = "build\n!gen.zig\n" },
@@ -360,8 +357,8 @@ test "respects root-anchored gitignore entries" {
 // =============================================================================
 // Paths passed on the command line
 //
-// Named paths are files or directories, not globs. A `.zig` path is linted as
-// named; anything else is walked as a directory.
+// These paths are files or directories, not globs. A path ending in `.zig` is
+// linted directly. Anything else is walked as a directory.
 // =============================================================================
 
 test "lints only the file named on the command line" {
@@ -481,7 +478,7 @@ test "lints a file named on the command line even when it is ignored" {
     }, &.{"generated/proto.zig"});
 }
 
-// Naming the directory is not naming its files, so `ignore` still applies.
+// Naming a directory doesn't name the files in it, so `ignore` still applies.
 test "ignore still applies inside a directory named on the command line" {
     try expectLints(.{
         .files = &.{
@@ -498,4 +495,148 @@ test "a directory named on the command line does not resurrect vendor" {
         .files = &.{ .{ .path = "src/main.zig" }, .{ .path = "src/vendor/dep.zig" } },
         .args = &.{"src"},
     }, &.{"src/main.zig"});
+}
+
+// =============================================================================
+// Running the lint command
+//
+// These run the full command and check its JSON output.
+// =============================================================================
+
+test "invalid config diagnostic is written at the output file's current offset" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "zlint.json", .data = "{" });
+    const config = try tmp.dir.realPathFileAlloc(t.io, "zlint.json", t.allocator);
+    defer t.allocator.free(config);
+
+    const marker = "existing output\n";
+    {
+        const output = try tmp.dir.createFile(t.io, "output", .{});
+        defer output.close(t.io);
+        try output.writeStreamingAll(t.io, marker);
+        try t.expectEqual(@as(u8, 1), try lint_command.lintToFile(t.allocator, t.io, .empty, .{
+            .config = config,
+            .format = .json,
+        }, output));
+    }
+
+    const actual = try tmp.dir.readFileAlloc(t.io, "output", t.allocator, .limited(4096));
+    defer t.allocator.free(actual);
+    try t.expect(std.mem.startsWith(u8, actual, marker));
+    try t.expect(std.mem.indexOf(u8, actual[marker.len..], "\"code\":\"invalid-config\"") != null);
+}
+
+const OverrideCase = struct {
+    config: []const u8,
+    source: []const u8,
+    overrides: []const RulesConfig.Override,
+    exit_code: u8,
+    /// Text to look for in the output, and how many times each should appear.
+    /// If empty, the output itself must be empty.
+    expected: []const struct { []const u8, usize } = &.{},
+};
+
+/// Lints a single file using `case.config` as zlint.json, with
+/// `case.overrides` passed as `-A`/`-W`/`-D` flags.
+fn expectOverrides(case: OverrideCase) !void {
+    var fixture = try Fixture.new(t.io, &.{
+        .{ .path = "zlint.json", .contents = case.config },
+        .{ .path = "a.zig", .contents = case.source },
+    });
+    defer fixture.deinit();
+    const root = fixture.root();
+
+    const config = try root.realPathFileAlloc(t.io, "zlint.json", t.allocator);
+    defer t.allocator.free(config);
+    const file = try root.realPathFileAlloc(t.io, "a.zig", t.allocator);
+    defer t.allocator.free(file);
+
+    var options: Options = .{ .config = config, .format = .json, .summary = false };
+    try options.args.append(t.allocator, file);
+    defer options.args.deinit(t.allocator);
+    try options.severity_overrides.appendSlice(t.allocator, case.overrides);
+    defer options.severity_overrides.deinit(t.allocator);
+
+    {
+        const output = try root.createFile(t.io, "output", .{});
+        defer output.close(t.io);
+        try t.expectEqual(case.exit_code, try lint_command.lintToFile(t.allocator, t.io, .empty, options, output));
+    }
+
+    const actual = try root.readFileAlloc(t.io, "output", t.allocator, .limited(1 << 16));
+    defer t.allocator.free(actual);
+    for (case.expected) |expected| {
+        t.expectEqual(expected[1], std.mem.count(u8, actual, expected[0])) catch |e| {
+            std.debug.print("^ occurrences of '{s}' in:\n{s}\n", .{ expected[0], actual });
+            return e;
+        };
+    }
+    if (case.expected.len == 0) try t.expectEqualStrings("", actual);
+}
+
+const line_length: RulesConfig.Target = .{ .rule = Rule.getIdFor("line-length").? };
+
+/// A line of code exactly `len` columns wide. The declaration is `pub` so
+/// that `line-length` is the only rule that can flag it.
+fn lineOfLength(comptime len: usize) []const u8 {
+    const prefix = "pub const a = \"";
+    const suffix = "\";";
+    const body: [len - prefix.len - suffix.len]u8 = @splat('x');
+    return prefix ++ body ++ suffix ++ "\n";
+}
+
+const line_30 = lineOfLength(30);
+const line_130 = lineOfLength(130);
+
+test "severity overrides keep rule options" {
+    try expectOverrides(.{
+        .config =
+        \\{ "rules": { "line-length": ["error", { "max_length": 20 }] } }
+        ,
+        .source = line_30,
+        .overrides = &.{
+            .{ .target = .all, .severity = .off },
+            .{ .target = line_length, .severity = .warning },
+        },
+        // a 30-column line only gets flagged if max_length is still 20
+        .exit_code = 0,
+        .expected = &.{
+            .{ "\"code\":\"line-length\"", 1 },
+            .{ "\"level\":\"warn\"", 1 },
+            .{ "\"level\":\"error\"", 0 },
+        },
+    });
+}
+
+test "-A all overrides configured and default severities" {
+    try expectOverrides(.{
+        .config =
+        \\{ "rules": { "line-length": ["error", { "max_length": 20 }] } }
+        ,
+        .source = line_30 ++ "const b = undefined;\n",
+        .overrides = &.{.{ .target = .all, .severity = .off }},
+        .exit_code = 0,
+    });
+}
+
+test "-D enables a rule that is off by default" {
+    const overrides: []const RulesConfig.Override = &.{.{ .target = line_length, .severity = .err }};
+    try expectOverrides(.{
+        .config = "{}",
+        .source = line_30,
+        .overrides = overrides,
+        .exit_code = 0,
+    });
+    try expectOverrides(.{
+        .config = "{}",
+        .source = line_130,
+        .overrides = overrides,
+        .exit_code = 1,
+        .expected = &.{
+            .{ "\"code\":\"line-length\"", 1 },
+            .{ "\"level\":\"error\"", 1 },
+        },
+    });
 }

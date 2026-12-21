@@ -38,6 +38,8 @@ fix_dangerously: bool = false,
 config: ?[]const u8 = null,
 /// Positional arguments
 args: std.ArrayList([]const u8) = .empty,
+/// `-A`/`-W`/`-D` in the order they were passed.
+severity_overrides: std.ArrayList(RulesConfig.Override) = .empty,
 
 /// Arg iterators on these platforms free their strings on `deinit`.
 const needs_copy = util.IS_WINDOWS or (builtin.os.tag == .wasi and !builtin.link_libc);
@@ -48,23 +50,26 @@ pub const usage =
 ;
 const help =
     \\Commands:
-    \\  update             Download and install the latest stable release
+    \\  update               Download and install the latest stable release
     \\
     \\Options:
-    \\-c, --config <path> ZLint json configuration file. Overrides searching behavior
-    \\--print-ast <file>  Parse a file and print its AST as JSON
-    \\--print-cfg <file>  Analyze a file and print its control flow graph as Graphviz DOT
-    \\--cfg-decls         Include top-level decl initializers in --print-cfg output
-    \\-f, --format <fmt>  Choose an output format (default, graphical, ascii, json, github, gh)
-    \\--no-summary        Do not print a summary after linting
-    \\-S, --stdin         Lint filepaths received from stdin (newline separated)
-    \\--fix               Apply automatic fixes where possible
-    \\--fix-dangerously   Like --fix, but also enable potentially dangerous fixes
-    \\--deny-warnings     Warnings produce a non-zero exit code
-    \\-q, --quiet         Only display error diagnostics
-    \\-V, --verbose       Enable verbose logging   
-    \\-v, --version       Print version and exit
-    \\-h, --help          Show this help message
+    \\-c, --config <path>   ZLint json configuration file. Overrides searching behavior
+    \\-A, --allow <target>  Turn off a rule, a category, or 'all'
+    \\-W, --warn <target>   Report a rule, a category, or 'all' as warnings
+    \\-D, --deny <target>   Report a rule, a category, or 'all' as errors
+    \\--print-ast <file>    Parse a file and print its AST as JSON
+    \\--print-cfg <file>    Analyze a file and print its control flow graph as Graphviz DOT
+    \\--cfg-decls           Include top-level decl initializers in --print-cfg output
+    \\-f, --format <fmt>    Choose an output format (default, graphical, ascii, json, github, gh)
+    \\--no-summary          Do not print a summary after linting
+    \\-S, --stdin           Lint filepaths received from stdin (newline separated)
+    \\--fix                 Apply automatic fixes where possible
+    \\--fix-dangerously     Like --fix, but also enable potentially dangerous fixes
+    \\--deny-warnings       Warnings produce a non-zero exit code
+    \\-q, --quiet           Only display error diagnostics
+    \\-V, --verbose         Enable verbose logging
+    \\-v, --version         Print version and exit
+    \\-h, --help            Show this help message
 ;
 const ParseError = error{
     OutOfMemory,
@@ -149,6 +154,20 @@ fn parse(alloc: Allocator, io: std.Io, args_iter: anytype, err: ?*Error) ParseEr
             const owned = try own(alloc, config);
             if (needs_copy) if (opts.config) |prev| alloc.free(prev);
             opts.config = owned;
+        } else if (severity_flags.get(arg)) |severity| {
+            const name = argv.next() orelse {
+                if (err) |e| {
+                    e.* = Error.fmt(alloc, "{s} requires a rule name, a category, or 'all'.", .{arg}) catch @panic("OOM");
+                }
+                return error.InvalidArg;
+            };
+            const target = RulesConfig.Target.parse(name) orelse {
+                if (err) |e| {
+                    e.* = Error.fmt(alloc, "{s}: unknown rule or category '{s}'. Categories are {s}.", .{ arg, name, CATEGORY_NAMES }) catch @panic("OOM");
+                }
+                return error.InvalidArgValue;
+            };
+            try opts.severity_overrides.append(alloc, .{ .target = target, .severity = severity });
         } else if (eq(arg, "-h") or eq(arg, "--help") or eq(arg, "--hlep") or eq(arg, "-help")) {
             var buf: [512]u8 = undefined;
             var writer = std.Io.File.stdout().writerStreaming(io, &buf);
@@ -179,6 +198,7 @@ pub fn deinit(self: *Options, alloc: std.mem.Allocator) void {
         if (self.config) |config| alloc.free(config);
     }
     self.args.deinit(alloc);
+    self.severity_overrides.deinit(alloc);
 }
 
 inline fn own(alloc: Allocator, arg: []const u8) ![]const u8 {
@@ -190,14 +210,33 @@ inline fn eq(arg: anytype, name: @TypeOf(arg)) bool {
 }
 // TODO: comptime string concat on format names
 const FORMAT_NAMES: []const u8 = "default, graphical, ascii, json, github, gh";
+const CATEGORY_NAMES: []const u8 = blk: {
+    const names = @typeInfo(Rule.Category).@"enum".field_names;
+    var list: []const u8 = names[0];
+    for (names[1..]) |name| list = list ++ ", " ++ name;
+    break :blk list;
+};
+
+const severity_flags: std.StaticStringMap(Severity) = .initComptime(.{
+    .{ "-A", .off },
+    .{ "--allow", .off },
+    .{ "-W", .warning },
+    .{ "--warn", .warning },
+    .{ "-D", .err },
+    .{ "--deny", .err },
+});
 
 const Options = @This();
 const std = @import("std");
 const builtin = @import("builtin");
 const util = @import("util");
 const Allocator = std.mem.Allocator;
-const formatter = @import("zlint").report.formatter;
-const Error = @import("zlint").Error;
+const zlint = @import("zlint");
+const formatter = zlint.report.formatter;
+const Error = zlint.Error;
+const Severity = Error.Severity;
+const Rule = zlint.rule.Rule;
+const RulesConfig = zlint.lint.Config.RulesConfig;
 
 const t = std.testing;
 
@@ -322,6 +361,73 @@ test "--config without a value" {
         };
         defer err.deinit(t.allocator);
         try t.expect(std.mem.indexOf(u8, err.message.borrow(), "requires a path") != null);
+    }
+}
+
+test "severity overrides keep argv order" {
+    const argv = std.mem.splitScalar(u8, "zlint -A all -D correctness src -W no-print", ' ');
+    var opts = try parse(t.allocator, t.io, argv, null);
+    defer opts.deinit(t.allocator);
+
+    try t.expectEqualDeep(&[_]RulesConfig.Override{
+        .{ .target = .all, .severity = .off },
+        .{ .target = .{ .category = .correctness }, .severity = .err },
+        .{ .target = .{ .rule = Rule.getIdFor("no-print").? }, .severity = .warning },
+    }, opts.severity_overrides.items);
+    try t.expectEqual(1, opts.args.items.len);
+    try t.expectEqualStrings("src", opts.args.items[0]);
+}
+
+test "severity flags have equivalent short and long spellings" {
+    const cases = [_]struct { []const u8, []const u8 }{
+        .{ "zlint -A style", "zlint --allow style" },
+        .{ "zlint -W line-length", "zlint --warn line-length" },
+        .{ "zlint -D all", "zlint --deny all" },
+    };
+    for (cases) |case| {
+        var short = try parse(t.allocator, t.io, std.mem.splitScalar(u8, case[0], ' '), null);
+        defer short.deinit(t.allocator);
+        var long = try parse(t.allocator, t.io, std.mem.splitScalar(u8, case[1], ' '), null);
+        defer long.deinit(t.allocator);
+        t.expectEqualDeep(short.severity_overrides.items, long.severity_overrides.items) catch |e| {
+            std.debug.print("^ `{s}` vs `{s}`\n", .{ case[0], case[1] });
+            return e;
+        };
+        try t.expectEqual(1, long.severity_overrides.items.len);
+    }
+}
+
+test "--deny does not swallow --deny-warnings" {
+    const argv = std.mem.splitScalar(u8, "zlint --deny-warnings --deny style", ' ');
+    var opts = try parse(t.allocator, t.io, argv, null);
+    defer opts.deinit(t.allocator);
+    try t.expect(opts.deny_warnings);
+    try t.expectEqualDeep(&[_]RulesConfig.Override{
+        .{ .target = .{ .category = .style }, .severity = .err },
+    }, opts.severity_overrides.items);
+}
+
+test "invalid severity override target" {
+    const cases = [_]struct { []const u8, anyerror, []const u8 }{
+        .{ "zlint -D", error.InvalidArg, "-D requires a rule name, a category, or 'all'." },
+        .{ "zlint src --allow", error.InvalidArg, "--allow requires a rule name" },
+        .{ "zlint -D nope", error.InvalidArgValue, "-D: unknown rule or category 'nope'. Categories are compiler, correctness, suspicious, restriction, pedantic, style, nursery." },
+        .{ "zlint -A all -W no_print", error.InvalidArgValue, "'no_print'" },
+        // a flag-looking value is not a target
+        .{ "zlint -W --fix", error.InvalidArgValue, "'--fix'" },
+    };
+    for (cases) |case| {
+        var err: Error = undefined;
+        const argv = std.mem.splitScalar(u8, case[0], ' ');
+        t.expectError(case[1], parse(t.allocator, t.io, argv, &err)) catch |e| {
+            std.debug.print("^ for `{s}`\n", .{case[0]});
+            return e;
+        };
+        defer err.deinit(t.allocator);
+        t.expect(std.mem.indexOf(u8, err.message.borrow(), case[2]) != null) catch |e| {
+            std.debug.print("^ for `{s}`: {s}\n", .{ case[0], err.message.borrow() });
+            return e;
+        };
     }
 }
 
