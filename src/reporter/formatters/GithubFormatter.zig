@@ -33,14 +33,43 @@ pub fn format(_: *GithubFormatter, w: *io.Writer, e: Error) FormatError!void {
     };
 
     // TODO: endLine, endCol
-    try w.print("::{s} file={s},line={d},col={d},title={s}::{s}\n", .{
+    try w.print("::{s} file={f},line={d},col={d},title={f}::{f}\n", .{
         level,
-        e.source_name orelse "<unknown>",
+        Escaped(.property){ .bytes = e.source_name orelse "<unknown>" },
         line,
         col,
-        e.code,
-        e.message.borrow(),
+        Escaped(.property){ .bytes = e.code },
+        Escaped(.data){ .bytes = e.message.borrow() },
     });
+}
+
+/// Escapes a value the way `@actions/core` does for workflow commands.
+fn Escaped(comptime kind: enum { data, property }) type {
+    return struct {
+        bytes: []const u8,
+
+        const special = switch (kind) {
+            .data => "%\r\n",
+            .property => "%\r\n:,",
+        };
+
+        pub fn format(self: @This(), w: *io.Writer) io.Writer.Error!void {
+            var rest = self.bytes;
+            while (std.mem.indexOfAny(u8, rest, special)) |i| {
+                try w.writeAll(rest[0..i]);
+                try w.writeAll(switch (rest[i]) {
+                    '%' => "%25",
+                    '\r' => "%0D",
+                    '\n' => "%0A",
+                    ':' => "%3A",
+                    ',' => "%2C",
+                    else => unreachable,
+                });
+                rest = rest[i + 1 ..];
+            }
+            try w.writeAll(rest);
+        }
+    };
 }
 
 test GithubFormatter {
@@ -84,6 +113,39 @@ test GithubFormatter {
 
     try f.format(&w.writer, err);
     try expectEqualStrings("::warning file=some/file.zig,line=2,col=5,title=code::Something happened\n", w.writer.buffered());
+}
+
+test Escaped {
+    try expectEscaped(.property, "a\r\nb", "a%0D%0Ab");
+    try expectEscaped(.property, "100%", "100%25");
+    try expectEscaped(.property, "%0A", "%250A");
+    try expectEscaped(.property, "a,b:c", "a%2Cb%3Ac");
+    try expectEscaped(.property, "C:\\foo\\bar.zig", "C%3A\\foo\\bar.zig");
+    try expectEscaped(.property, "", "");
+    try expectEscaped(.data, "bad: thing,\nnext\r%0A", "bad: thing,%0Anext%0D%250A");
+}
+
+fn expectEscaped(comptime kind: anytype, input: []const u8, expected: []const u8) !void {
+    const actual = try std.fmt.allocPrint(std.testing.allocator, "{f}", .{Escaped(kind){ .bytes = input }});
+    defer std.testing.allocator.free(actual);
+    try std.testing.expectEqualStrings(expected, actual);
+}
+
+test "newline in file name produces a single line" {
+    const allocator = std.testing.allocator;
+    var w = std.Io.Writer.Allocating.init(allocator);
+    defer w.deinit();
+
+    var f = GithubFormatter{};
+    var err = Error.newStatic("msg");
+    err.code = "unsafe-undefined";
+    err.source_name = "a\n::warning title=INJECTED::pwned\n.zig";
+    try f.format(&w.writer, err);
+
+    try std.testing.expectEqualStrings(
+        "::error file=a%0A%3A%3Awarning title=INJECTED%3A%3Apwned%0A.zig,line=1,col=1,title=unsafe-undefined::msg\n",
+        w.writer.buffered(),
+    );
 }
 
 const std = @import("std");
