@@ -158,6 +158,53 @@ pub const Tree = struct {
         return false;
     }
 
+    pub const BindingQuery = struct {
+        /// Symbols that have these flags will be skipped.
+        exclude: Symbol.Flags,
+
+        pub const all: BindingQuery = .{ .exclude = .{} };
+        /// Declarations only. Filters out container fields.
+        pub const decls: BindingQuery = .{ .exclude = .{ .s_member = true } };
+    };
+
+    /// Find an in-scope symbol bound to an identifier name.
+    ///
+    /// To only find symbols declared within a scope, use `getBinding`.
+    pub fn resolveBinding(
+        scopes: *const Scope.Tree,
+        symbols: *const Symbol.Table,
+        scope_id: Scope.Id,
+        name: []const u8,
+        query: BindingQuery, // todo: make comptime?
+    ) ?Symbol.Id {
+        const flags: []const Symbol.Flags = symbols.symbols.items(.flags);
+        var it = scopes.iterParents(scope_id);
+        while (it.next()) |scope| {
+            if (scopes.getBinding(symbols, scope, name)) |binding| {
+                if (query.exclude.isEmpty()) return binding;
+                const flag = flags[binding.into(usize)];
+                if (!flag.contains(query.exclude)) return binding;
+            }
+        }
+        return null;
+    }
+
+    /// Find the symbol bound to an identifier name that was declared in some scope.
+    ///
+    /// To find a binding that is referrable within a scope, but that may not have
+    /// been declared in it, use `resolveBinding`.
+    fn getBinding(self: *const Scope.Tree, symbols: *const Symbol.Table, scope_id: Scope.Id, name: []const u8) ?Symbol.Id {
+        // TODO: reconcile withe Semantic.getBinding()
+        const bindings = self.getBindings(scope_id);
+        const names = symbols.symbols.items(.name);
+        for (bindings) |symbol_id| {
+            if (std.mem.eql(u8, names[symbol_id.into(usize)], name)) {
+                return symbol_id;
+            }
+        }
+        return null;
+    }
+
     pub fn deinit(self: *Scope.Tree, alloc: Allocator) void {
         self.scopes.deinit(alloc);
 
