@@ -77,7 +77,6 @@ pub fn getBinding(self: *const Semantic, scope_id: Scope.Id, name: []const u8) ?
     return null;
 }
 
-
 /// Find an in-scope symbol bound to an identifier name.
 ///
 /// To only find symbols declared within a scope, use `getBinding`.
@@ -99,7 +98,6 @@ pub fn deinit(self: *Semantic) void {
     self.symbols.deinit(self._gpa);
     self.scopes.deinit(self._gpa);
     self.modules.deinit(self._gpa);
-    // SAFETY: *self is no longer valid after deinitilization.
     self.* = undefined;
 }
 
