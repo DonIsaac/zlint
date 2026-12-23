@@ -41,8 +41,12 @@ _node_stack: std.ArrayList(NodeIndex) = .empty,
 /// We try to resolve these each time a scope is exited.
 _unresolved_references: ReferenceStack = .empty,
 
-/// NOTE: does not contain `Cfg` util post-construction.
-_semantic: Semantic,
+parse: Semantic.Parse,
+node_links: Semantic.NodeLinks,
+symbols: Semantic.Symbol.Table,
+scopes: Semantic.Scope.Tree,
+modules: Semantic.ModuleRecord,
+
 /// Present iff `withCfg` enabled control flow analysis. Lowers into
 /// `_cfg_draft`, which `build` finalizes into `Semantic.cfg`.
 _cfg: ?Cfg.Builder = null,
@@ -67,8 +71,13 @@ pub const SemanticError = error{
 pub fn init(gpa: Allocator) SemanticBuilder {
     return .{
         ._gpa = gpa,
-        // SAFETY: initialized after parsing
-        ._semantic = undefined,
+        // SAFETY: set in build.
+        // TODO: refactor so this isn't needed
+        .parse = undefined,
+        .node_links = .empty,
+        .symbols = .empty,
+        .scopes = .empty,
+        .modules = .empty,
         ._arena = ArenaAllocator.init(gpa),
     };
 }
@@ -105,6 +114,7 @@ pub fn build(builder: *SemanticBuilder, source: [:0]const u8) SemanticError!Resu
     const gpa = builder._gpa;
     const arena = builder._arena.allocator();
     var parse, const stats = try Semantic.Parse.build(arena, source);
+    builder.parse = parse;
 
     // Record parse errors
     if (parse.ast.errors.len > 0) {
@@ -117,9 +127,10 @@ pub fn build(builder: *SemanticBuilder, source: [:0]const u8) SemanticError!Resu
     }
 
     const node_count = parse.ast.nodes.len;
-    const node_links = try NodeLinks.init(gpa, &parse.ast);
-    assert(node_count == node_links.parents.items.len);
-    assert(node_count == node_links.scopes.items.len);
+    builder.node_links = try NodeLinks.init(gpa, &parse.ast);
+    errdefer builder.node_links.deinit(gpa);
+    assert(node_count == builder.node_links.parents.items.len);
+    assert(node_count == builder.node_links.scopes.items.len);
 
     // reserve capacity for stacks
     try builder._scope_stack.ensureTotalCapacity(gpa, 8); // TODO: use stack fallback allocator?
@@ -128,38 +139,30 @@ pub fn build(builder: *SemanticBuilder, source: [:0]const u8) SemanticError!Resu
     // building? (avg over a representative sample of real Zig files.)
     try builder._node_stack.ensureTotalCapacity(gpa, @max(node_count, 32) >> 2);
 
-    builder._semantic = Semantic{
-        .parse = parse,
-        .node_links = node_links,
-        .symbols = .empty,
-        .scopes = .empty,
-        .modules = .empty,
-        .cfg = .empty,
-        ._arena = builder._arena,
-        ._gpa = gpa,
-    };
-    errdefer builder._semantic.deinit();
+    errdefer {
+        builder.symbols.deinit(gpa);
+        builder.scopes.deinit(gpa);
+        if (builder._cfg) |*c| c.deinit(gpa);
+        builder.modules.deinit(gpa);
+    }
 
     if (builder._cfg) |*c| {
         // Re-anchor in case the builder struct was moved since `withCfg`.
         c.draft = &builder._cfg_draft;
-        try builder._semantic.node_links.blocks.ensureTotalCapacityPrecise(gpa, node_count);
-        builder._semantic.node_links.blocks.appendNTimesAssumeCapacity(.none, node_count);
+        try builder.node_links.blocks.ensureTotalCapacityPrecise(gpa, node_count);
+        builder.node_links.blocks.appendNTimesAssumeCapacity(.none, node_count);
     }
 
     // TODO: collect data and approximate #symbols declared vs. #identifiers encountered
     // TODO: benchmark analysis with and without this
-    try builder._semantic.symbols.symbols.ensureTotalCapacity(
-        builder._gpa,
-        stats.identifiers >> 1,
-    );
+    try builder.symbols.symbols.ensureTotalCapacity(gpa, stats.identifiers >> 1);
 
     // Create root scope & symbol and push them onto their stacks. Also
     // pushes the root node. None of these are ever popped.
     try builder.enterRoot();
     builder.assertRoot(); // sanity check
 
-    for (builder.AST().rootDecls()) |node| {
+    for (builder.parse.ast.rootDecls()) |node| {
         try builder.visitNode(node);
         builder.assertRoot();
     }
@@ -170,22 +173,16 @@ pub fn build(builder: *SemanticBuilder, source: [:0]const u8) SemanticError!Resu
     // Semantic.
     const unresolved_frame_count = builder._unresolved_references.len();
     switch (unresolved_frame_count) {
-        0 => builder._semantic.symbols.unresolved_references = .empty,
+        0 => builder.symbols.unresolved_references = .empty,
         1 => {
             const unresolved = try builder._unresolved_references.curr().toOwnedSlice(builder._gpa);
-            builder._semantic.symbols.unresolved_references = .fromOwnedSlice(unresolved);
+            builder.symbols.unresolved_references = .fromOwnedSlice(unresolved);
         },
         else => std.debug.panic("Expected 0 or 1 frame, got {d}", .{unresolved_frame_count}),
     }
 
-    if (builder._cfg) |*c| {
-        try builder.resolvePendingCalls(c);
-        builder._semantic.cfg = try builder._cfg_draft.finalize(gpa);
-        c.deinit(gpa);
-        builder._cfg = null;
-    }
-
-    return Result.new(builder._gpa, builder._semantic, builder._errors);
+    const semantic = try builder.finalize();
+    return Result.new(builder._gpa, semantic, builder._errors);
 }
 
 /// Deinitialize build-specific resources. Errors and the constructed
@@ -201,6 +198,30 @@ pub fn deinit(self: *SemanticBuilder) void {
     self._node_stack.deinit(self._gpa);
     self._unresolved_references.deinit(self._gpa);
     if (self._source_code) |*src| src.deinit();
+}
+
+fn finalize(builder: *SemanticBuilder) Allocator.Error!Semantic {
+    const gpa = builder._gpa;
+    const cfg_: Cfg = if (builder._cfg) |*c| blk: {
+        try builder.resolvePendingCalls(c);
+        defer {
+            c.deinit(gpa);
+            builder._cfg = null;
+        }
+        break :blk try builder._cfg_draft.finalize(gpa);
+    } else .empty;
+
+    const semantic: Semantic = Semantic{
+        .parse = builder.parse,
+        .symbols = builder.symbols,
+        .scopes = builder.scopes,
+        .modules = builder.modules,
+        .node_links = builder.node_links,
+        .cfg = cfg_,
+        ._gpa = gpa,
+        ._arena = builder._arena,
+    };
+    return semantic;
 }
 
 // =========================================================================
@@ -972,7 +993,8 @@ fn visitIdentifier(self: *SemanticBuilder, node_id: NodeIndex) !void {
     // hit this path.
     if (identifier_name.len == 1 and identifier_name[0] == '_') return;
 
-    const symbol = self._semantic.resolveBinding(
+    const symbol = self.scopes.resolveBinding(
+        &self.symbols,
         self.currentScope(),
         identifier_name,
         .{ .exclude = .{ .s_member = true } },
@@ -1556,7 +1578,7 @@ fn enterRoot(self: *SemanticBuilder) !void {
     // NOTE: root scope is entered differently to avoid unnecessary null checks
     // when getting parent scopes. Parent is only ever null for the root scope.
     util.assert(self._scope_stack.items.len == 0, "enterRoot called with non-empty scope stack", .{});
-    const root_scope_id = try self._semantic.scopes.addScope(
+    const root_scope_id = try self.scopes.addScope(
         self._gpa,
         null,
         .root,
@@ -1649,7 +1671,7 @@ fn enterScope(self: *SemanticBuilder, opts: CreateScope) Allocator.Error!void {
     const merged_flags = opts.flags.merge(self._curr_scope_flags);
     const node = opts.node orelse self.currentNode();
 
-    const scope = try self._semantic.scopes.addScope(
+    const scope = try self.scopes.addScope(
         self._gpa,
         parent_id,
         node,
@@ -1742,7 +1764,7 @@ inline fn currentContainerSymbolUnwrap(self: *const SemanticBuilder) Symbol.Id {
 }
 
 inline fn currentContainerSymbolFlags(self: *SemanticBuilder) *Symbol.Flags {
-    return &self._semantic.symbols.symbols.items(.flags)[self.currentContainerSymbolUnwrap().int()];
+    return &self.symbols.symbols.items(.flags)[self.currentContainerSymbolUnwrap().int()];
 }
 
 /// Data used to declare a new symbol
@@ -1790,8 +1812,8 @@ fn declareMemberSymbol(
     const member_symbol_id = try self.declareSymbol(options);
 
     const container_symbol_id = self.currentContainerSymbolUnwrap();
-    assert(!self._semantic.symbols.get(container_symbol_id).flags.s_member);
-    try self._semantic.symbols.addMember(self._gpa, member_symbol_id, container_symbol_id);
+    assert(!self.symbols.get(container_symbol_id).flags.s_member);
+    try self.symbols.addMember(self._gpa, member_symbol_id, container_symbol_id);
 }
 
 /// Declare a symbol in the current scope. Symbols created this way are not
@@ -1802,7 +1824,7 @@ fn declareSymbol(
 ) callconv(util.@"inline") Allocator.Error!Symbol.Id {
     const scope = opts.scope_id orelse self.currentScope();
     const name = if (opts.identifier) |ident| self.tokenSlice(ident) else null;
-    const symbol_id = try self._semantic.symbols.addSymbol(
+    const symbol_id = try self.symbols.addSymbol(
         self._gpa,
         opts.declaration_node orelse self.currentNode(),
         name,
@@ -1812,7 +1834,7 @@ fn declareSymbol(
         opts.visibility,
         opts.flags.merge(self._curr_symbol_flags),
     );
-    try self._semantic.scopes.addBinding(self._gpa, scope, symbol_id);
+    try self.scopes.addBinding(self._gpa, scope, symbol_id);
     if (opts.identifier) |identifier| {
         try self.links().symbols.put(self._gpa, identifier, symbol_id);
     }
@@ -1868,7 +1890,7 @@ fn recordReference(self: *SemanticBuilder, opts: CreateReference) SemanticError!
         reference.flags.primitive = is_primitive;
     }
 
-    const ref_id = try self._semantic.symbols.addReference(self._gpa, reference);
+    const ref_id = try self.symbols.addReference(self._gpa, reference);
     if (opts.symbol == null and !is_primitive) try self._unresolved_references.append(self._gpa, ref_id);
 
     return ref_id;
@@ -1876,7 +1898,7 @@ fn recordReference(self: *SemanticBuilder, opts: CreateReference) SemanticError!
 
 fn resolveReferencesInCurrentScope(
     self: *SemanticBuilder,
-    query: Semantic.BindingQuery,
+    query: Scope.Tree.BindingQuery,
 ) Allocator.Error!void {
     var stacka_buf: [64]u8 = undefined;
     var stacka: std.heap.BufferFirstAllocator = .init(&stacka_buf, self._gpa);
@@ -1970,7 +1992,7 @@ fn recordImport(self: *SemanticBuilder, node: NodeIndex) Allocator.Error!void {
     if (ast.nodeTag(specifier_node) != .string_literal) {
         @branchHint(.cold);
         var e = Error.newStatic("@import specifiers must be string literals.");
-        const loc: Token.Loc = self._semantic.tokens().items(.loc)[ast.nodeMainToken(specifier_node)];
+        const loc: Token.Loc = self.parse.tokens.items(.loc)[ast.nodeMainToken(specifier_node)];
         try e.labels.append(self._gpa, LabeledSpan.from(loc));
         try self._errors.append(self._gpa, e);
         return;
@@ -1982,7 +2004,7 @@ fn recordImport(self: *SemanticBuilder, node: NodeIndex) Allocator.Error!void {
         dot > 0 and dot < specifier.len - 1
     else
         false;
-    try self._semantic.modules.imports.append(self._gpa, ModuleRecord.ImportEntry{
+    try self.modules.imports.append(self._gpa, ModuleRecord.ImportEntry{
         .specifier = specifier,
         .node = node,
         .kind = if (is_file) .file else .module,
@@ -1996,21 +2018,21 @@ fn recordImport(self: *SemanticBuilder, node: NodeIndex) Allocator.Error!void {
 /// Shorthand for getting the AST. Must be caps to avoid shadowing local
 /// `ast` declarations.
 inline fn AST(self: *const SemanticBuilder) *const Ast {
-    return &self._semantic.parse.ast;
+    return &self.parse.ast;
 }
 
 /// Shorthand for getting the symbol table.
 inline fn symbolTable(self: *SemanticBuilder) *Symbol.Table {
-    return &self._semantic.symbols;
+    return &self.symbols;
 }
 
 /// Shorthand for getting the scope tree.
 inline fn scopeTree(self: *SemanticBuilder) *Scope.Tree {
-    return &self._semantic.scopes;
+    return &self.scopes;
 }
 
 inline fn links(self: *SemanticBuilder) *NodeLinks {
-    return &self._semantic.node_links;
+    return &self.node_links;
 }
 
 inline fn cfg(self: *SemanticBuilder) ?*Cfg.Builder {
@@ -2039,7 +2061,7 @@ fn recordCfgCall(self: *SemanticBuilder, c: *Cfg.Builder, node: NodeIndex, calle
     const token = ast.nodeMainToken(callee);
     const name = self.tokenSlice(token);
 
-    if (self._semantic.resolveBinding(self.currentScope(), name, .decls)) |symbol| {
+    if (self.scopes.resolveBinding(&self.symbols, self.currentScope(), name, .decls)) |symbol| {
         if (self.isNoreturnFn(symbol)) c.terminate(.@"unreachable", node);
     } else if (c.curr.unwrap()) |block| {
         try c.pending_calls.append(self._gpa, .{
@@ -2057,7 +2079,7 @@ fn recordCfgCall(self: *SemanticBuilder, c: *Cfg.Builder, node: NodeIndex, calle
 fn resolvePendingCalls(self: *SemanticBuilder, c: *Cfg.Builder) Allocator.Error!void {
     for (c.pending_calls.items) |pc| {
         const name = self.tokenSlice(pc.token);
-        const symbol = self._semantic.resolveBinding(pc.scope, name, .decls) orelse continue;
+        const symbol = self.scopes.resolveBinding(&self.symbols, pc.scope, name, .decls) orelse continue;
         if (!self.isNoreturnFn(symbol)) continue;
         if (c.draft.blockMut(pc.block).terminator.kind != .goto) continue;
 
@@ -2084,7 +2106,7 @@ fn isNoreturnFn(self: *SemanticBuilder, symbol_id: Symbol.Id) bool {
 }
 
 fn tokenSlice(self: *const SemanticBuilder, token: TokenIndex) []const u8 {
-    return self._semantic.tokenSlice(token);
+    return self.parse.tokenSlice(token);
 }
 
 inline fn getNodeData(self: *const SemanticBuilder, node_id: NodeIndex) Node.Data {
@@ -2229,7 +2251,7 @@ fn debugNodeStack(self: *const SemanticBuilder) void {
 
 fn printSymbolStack(self: *const SemanticBuilder) void {
     @branchHint(.cold);
-    const symbols = &self._semantic.symbols;
+    const symbols = &self.symbols;
     const names: [][]const u8 = symbols.symbols.items(.name);
 
     print("Symbol stack:\n", .{});
@@ -2242,7 +2264,7 @@ fn printSymbolStack(self: *const SemanticBuilder) void {
 
 fn printScopeStack(self: *const SemanticBuilder) void {
     @branchHint(.cold);
-    const scopes = &self._semantic.scopes;
+    const scopes = &self.scopes;
 
     print("Scope stack:\n", .{});
     const scope_flags = scopes.scopes.items(.flags);
