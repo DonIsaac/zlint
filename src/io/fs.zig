@@ -2,6 +2,25 @@ const std = @import("std");
 
 const Allocator = std.mem.Allocator;
 const File = std.Io.File;
+const Dir = std.Io.Dir;
+
+/// Open a regular file, following symlinks. Checks the kind before opening because opening a FIFO blocks.
+pub fn openRegular(io: std.Io, dir: Dir, sub_path: []const u8) !File {
+    const meta = try dir.statFile(io, sub_path, .{});
+    if (meta.kind != .file) return error.NotRegularFile;
+    return dir.openFile(io, sub_path, .{ .mode = .read_only });
+}
+
+/// Read the remaining contents of a regular `file`, up to `max_bytes`.
+pub fn readRegularToEndAlloc(file: File, io: std.Io, allocator: Allocator, max_bytes: usize, comptime bufsize: usize) ![]u8 {
+    const meta = try file.stat(io);
+    if (meta.kind != .file) return error.NotRegularFile;
+    if (meta.size > max_bytes) return error.FileTooBig;
+    return readToEndAlloc(file, io, allocator, max_bytes, bufsize) catch |e| switch (e) {
+        error.StreamTooLong => error.FileTooBig,
+        else => e,
+    };
+}
 
 /// Read the remaining contents of `file`, up to `max_bytes`. Replaces
 /// `std.fs.File.readToEndAlloc` from Zig <= 0.15.
@@ -87,3 +106,52 @@ test "readUntilDelimiterOrEof: overlong line is skipped" {
     try t.expectError(error.StreamTooLong, readUntilDelimiterOrEof(&reader, &buffer, '\n'));
     try t.expect(try readUntilDelimiterOrEof(&reader, &buffer, '\n') == null);
 }
+
+test "openRegular: rejects FIFOs without blocking" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const fifo = try testing.makeFifo(std.testing.allocator, io, tmp.dir, "pipe");
+    defer std.testing.allocator.free(fifo);
+    try std.testing.expectError(error.NotRegularFile, openRegular(io, Dir.cwd(), fifo));
+}
+
+test "openRegular: rejects character devices" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    try std.testing.expectError(error.NotRegularFile, openRegular(std.testing.io, Dir.cwd(), "/dev/zero"));
+}
+
+test "openRegular: rejects directories" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDir(std.testing.io, "d", .default_dir);
+    try std.testing.expectError(error.NotRegularFile, openRegular(std.testing.io, tmp.dir, "d"));
+}
+
+test "openRegular: follows symlinks to regular files" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "real", .data = "x" });
+    try tmp.dir.symLink(io, "real", "link", .{});
+    const file = try openRegular(io, tmp.dir, "link");
+    file.close(io);
+}
+
+test "readRegularToEndAlloc: enforces the size limit" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "f", .data = "12345" });
+    const file = try openRegular(io, tmp.dir, "f");
+    defer file.close(io);
+
+    try std.testing.expectError(error.FileTooBig, readRegularToEndAlloc(file, io, std.testing.allocator, 4, 16));
+    const ok = try readRegularToEndAlloc(file, io, std.testing.allocator, 5, 16);
+    defer std.testing.allocator.free(ok);
+    try std.testing.expectEqualStrings("12345", ok);
+}
+
+const testing = @import("testing.zig");

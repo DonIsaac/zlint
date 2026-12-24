@@ -60,6 +60,8 @@ pub const SemanticError = error{
     /// Expected an identifier name, but none was found.
     MissingIdentifier,
     UnexpectedToken,
+    /// Source is too large for the tokenizer's `u32` offsets.
+    FileTooBig,
 } || Allocator.Error;
 
 pub fn init(gpa: Allocator) SemanticBuilder {

@@ -34,6 +34,29 @@ Some rules accept configuration options. To pass them, provide an `[level, confi
 }
 ```
 
+### Overriding Rules from the CLI
+
+`-A`/`--allow`, `-W`/`--warn`, and `-D`/`--deny` turn a rule off, report it
+as a warning, or report it as an error. Each takes one target:
+
+- a rule name, such as `no-print`
+- a category, such as `correctness` or `style`
+- `all`, which is every rule except those in `nursery`. Use `-D nursery` to
+  opt into them.
+
+Flags are applied left to right on top of `zlint.json` (or the default
+config, if there isn't one), so later flags win.
+
+```sh
+# only run correctness rules, as errors
+zlint -A all -D correctness
+
+# everything as a warning except one rule
+zlint -W all -A line-length
+```
+
+These flags only change severity. Rule options still come from `zlint.json`.
+
 ### Skipping Files
 
 To skip linting specific files or groups of files, use the `ignore` field.

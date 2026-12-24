@@ -51,8 +51,16 @@ param (
     $GitHubUrl = $env:GitHubUrl
 )
 
+$ErrorActionPreference = 'Stop'
+
 if (-not $GitHubUrl) {
     $GitHubUrl = "https://github.com"
+}
+if (-not $GitHubUrl.StartsWith("https://", [StringComparison]::OrdinalIgnoreCase)) {
+    throw "GitHubUrl must start with https:// (got '$GitHubUrl')"
+}
+if ($ZLintVersion -and $ZLintVersion -notmatch '^[A-Za-z0-9._-]+$') {
+    throw "Invalid version '$ZLintVersion'"
 }
 
 # Determine target
@@ -67,10 +75,17 @@ $Target = switch ($Architecture) {
 
 # Determine download URL
 $GitHubRepo = "$GitHubUrl/DonIsaac/zlint"
+$AssetName = "zlint-windows-$Target.exe"
 $ZlintDownloadUrl = if ($ZLintVersion) {
-    "$GitHubRepo/releases/download/$ZLintVersion/zlint-windows-$Target.exe"
+    "$GitHubRepo/releases/download/$ZLintVersion/$AssetName"
 } else {
-    "$GitHubRepo/releases/latest/download/zlint-windows-$Target.exe"
+    "$GitHubRepo/releases/latest/download/$AssetName"
+}
+
+$MetadataUrl = if ($ZLintVersion) {
+    "https://api.github.com/repos/DonIsaac/zlint/releases/tags/$([Uri]::EscapeDataString($ZLintVersion))"
+} else {
+    "https://api.github.com/repos/DonIsaac/zlint/releases/latest"
 }
 
 if ($ZLintVersion) {
@@ -79,16 +94,30 @@ if ($ZLintVersion) {
     Write-Host "Downloading latest ZLint from: $ZlintDownloadUrl"
 }
 
-# Prepare destination
-$zLintDir = "$env:LOCALAPPDATA\Programs\zlint"
-
-if (-not (Test-Path $zLintDir -PathType Container)) {
-    $null = New-Item -Path $zLintDir -ItemType Directory
+$Release = Invoke-RestMethod -Uri $MetadataUrl -ErrorAction Stop
+$Asset = @($Release.assets | Where-Object { $_.name -eq $AssetName }) | Select-Object -First 1
+if (-not $Asset -or $Asset.digest -notmatch '^sha256:([0-9a-fA-F]{64})$') {
+    throw "No valid sha256 digest found for $AssetName in $MetadataUrl"
 }
+$ExpectedHash = $Matches[1]
 
-# Download ZLint
-$zLint = Join-Path $zLintDir "zlint.exe"
-Invoke-WebRequest -Uri "$ZlintDownloadUrl" -OutFile $zLint -ErrorAction Stop
+$TempFile = Join-Path ([IO.Path]::GetTempPath()) "zlint-$([Guid]::NewGuid()).exe"
+try {
+    Invoke-WebRequest -Uri "$ZlintDownloadUrl" -OutFile $TempFile -ErrorAction Stop
+    $ActualHash = (Get-FileHash -Algorithm SHA256 -Path $TempFile).Hash
+    if ($ActualHash -ne $ExpectedHash) {
+        throw "Checksum mismatch for ${AssetName}: expected $ExpectedHash, got $ActualHash. Nothing was installed."
+    }
+
+    $zLintDir = "$env:LOCALAPPDATA\Programs\zlint"
+    if (-not (Test-Path $zLintDir -PathType Container)) {
+        $null = New-Item -Path $zLintDir -ItemType Directory
+    }
+    $zLint = Join-Path $zLintDir "zlint.exe"
+    Move-Item -Path $TempFile -Destination $zLint -Force
+} finally {
+    Remove-Item -Path $TempFile -Force -ErrorAction SilentlyContinue
+}
 
 # Add ZLint to the PATH
 

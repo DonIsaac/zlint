@@ -31,7 +31,13 @@ pub const TokenBundle = struct {
     };
 };
 
-/// Tokenize Zig source code.
+pub const TokenizeError = error{FileTooBig} || Allocator.Error;
+
+/// Largest source whose offsets fit in the `u32`s used for tokens and comments.
+pub const max_source_len: usize = std.math.maxInt(u32) - 1;
+
+/// Tokenize Zig source code. Fails with `error.FileTooBig` if `source` is
+/// longer than `max_source_len`.
 ///
 /// Copied + modified from `Ast.parse`. We tokenize and keep our own copy of the
 /// token list because Ast discards token end positions. Lacking this,
@@ -44,7 +50,8 @@ pub fn tokenize(
     // Should be an arena
     allocator: Allocator,
     source: [:0]const u8,
-) Allocator.Error!TokenBundle {
+) TokenizeError!TokenBundle {
+    if (source.len > max_source_len) return error.FileTooBig;
     var tokens = TokenList{};
     var ast_tokens = Ast.TokenList{};
     var comments = CommentList{};

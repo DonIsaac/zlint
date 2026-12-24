@@ -1,5 +1,6 @@
 const std = @import("std");
 const ptrs = @import("smart-pointers");
+const tokenizer = @import("Semantic/tokenizer.zig");
 const Io = std.Io;
 
 const Allocator = std.mem.Allocator;
@@ -19,6 +20,7 @@ pub const Source = struct {
     pub fn init(gpa: Allocator, io: Io, file: Io.File, pathname: ?[]const u8) !Source {
         defer file.close(io);
         const meta = try file.stat(io);
+        if (meta.size > tokenizer.max_source_len) return error.FileTooBig;
         const contents = try gpa.allocSentinel(u8, meta.size, 0);
         errdefer gpa.free(contents);
         var reader = file.reader(io, &.{});

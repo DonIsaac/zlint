@@ -38,7 +38,8 @@ pub fn lint(alloc: Allocator, io: std.Io, environ: std.process.Environ, options:
     return lintToFile(alloc, io, environ, options, File.stdout());
 }
 
-fn lintToFile(alloc: Allocator, io: std.Io, environ: std.process.Environ, options: Options, output: File) !u8 {
+/// Like `lint`, but writes diagnostics to `output` instead of stdout.
+pub fn lintToFile(alloc: Allocator, io: std.Io, environ: std.process.Environ, options: Options, output: File) !u8 {
     // writer cannot live on the stack.
     // this gets moved into Reporter, which runs on a different thread.
     const writer = try alloc.create(File.Writer);
@@ -70,6 +71,9 @@ fn lintToFile(alloc: Allocator, io: std.Io, environ: std.process.Environ, option
         };
         break :resolve_config c;
     };
+    for (options.severity_overrides.items) |override| {
+        config.config.rules.setSeverity(override.target, override.severity);
+    }
     try gitignore.readGitignore(
         &config,
         io,
@@ -216,32 +220,6 @@ fn nextStdinPath(reader: *std.Io.Reader, line_buf: []u8) error{ReadFailed}!?[]co
         const filepath = util.trimWhitespace(line);
         if (std.mem.endsWith(u8, filepath, ".zig")) return filepath;
     }
-}
-
-test "invalid config diagnostic is written at the output file's current offset" {
-    const t = std.testing;
-    var tmp = t.tmpDir(.{});
-    defer tmp.cleanup();
-
-    try tmp.dir.writeFile(t.io, .{ .sub_path = "zlint.json", .data = "{" });
-    const config = try tmp.dir.realPathFileAlloc(t.io, "zlint.json", t.allocator);
-    defer t.allocator.free(config);
-
-    const marker = "existing output\n";
-    {
-        const output = try tmp.dir.createFile(t.io, "output", .{});
-        defer output.close(t.io);
-        try output.writeStreamingAll(t.io, marker);
-        try t.expectEqual(@as(u8, 1), try lintToFile(t.allocator, t.io, .empty, .{
-            .config = config,
-            .format = .json,
-        }, output));
-    }
-
-    const actual = try tmp.dir.readFileAlloc(t.io, "output", t.allocator, .limited(4096));
-    defer t.allocator.free(actual);
-    try t.expect(std.mem.startsWith(u8, actual, marker));
-    try t.expect(std.mem.indexOf(u8, actual[marker.len..], "\"code\":\"invalid-config\"") != null);
 }
 
 test normalizeTarget {
