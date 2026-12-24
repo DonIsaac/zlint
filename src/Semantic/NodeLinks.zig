@@ -50,6 +50,7 @@ pub const empty: NodeLinks = .{
 
 pub fn init(alloc: Allocator, ast: *const Ast) Allocator.Error!NodeLinks {
     var links: NodeLinks = .empty;
+    errdefer links.deinit(alloc);
     const node_count = ast.nodes.len;
 
     try links.parents.ensureTotalCapacityPrecise(alloc, node_count);

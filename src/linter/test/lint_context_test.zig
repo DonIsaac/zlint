@@ -2,6 +2,7 @@ const std = @import("std");
 const LinterContext = @import("../lint_context.zig");
 const Fix = @import("../fix.zig").Fix;
 const Semantic = @import("../../Semantic.zig");
+const Error = @import("../../Error.zig");
 const _span = @import("../../span.zig");
 const Source = @import("../../source.zig").Source;
 const Rule = @import("../rule.zig").Rule;
@@ -16,18 +17,15 @@ fn createCtx(src: [:0]const u8, sema_out: *Semantic, source_out: *Source) !Linte
     errdefer source.deinit();
     source_out.* = source;
 
-    var builder = Semantic.Builder.init(t.allocator);
-    builder.withSource(&source);
-    defer builder.deinit();
-
-    var res = try builder.build(src);
-    defer res.deinitErrors();
-    if (res.hasErrors()) {
-        defer res.value.deinit();
-        print("Semantic analysis failed with {d} errors. Source:\n\n{s}\n", .{ res.errors.items.len, src });
+    var errors: std.ArrayList(Error) = .empty;
+    defer Error.deinitList(&errors, t.allocator);
+    var semantic = try Semantic.Builder.build(t.allocator, source_out, .{ .errors = &errors });
+    if (errors.items.len > 0) {
+        defer semantic.deinit();
+        print("Semantic analysis failed with {d} errors. Source:\n\n{s}\n", .{ errors.items.len, src });
         return error.TestFailed;
     }
-    sema_out.* = res.value;
+    sema_out.* = semantic;
     return LinterContext.init(t.allocator, t.io, sema_out, source_out);
 }
 
