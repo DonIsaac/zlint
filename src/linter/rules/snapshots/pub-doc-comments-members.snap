@@ -1,0 +1,18 @@
+  𝙭 pub-doc-comments: Public container field `bar` is missing documentation.
+   ╭─[pub-doc-comments.zig:2:26]
+ 1 │ /// A container.
+ 2 │ pub const Foo = struct { bar: u32 };
+   ·                          ─┬─
+   ·                           ╰── missing a `///` doc comment
+   ╰────
+  help: Add a `///` doc comment describing this public API.
+
+  𝙭 pub-doc-comments: Public container field `bar` is missing documentation.
+   ╭─[pub-doc-comments.zig:2:25]
+ 1 │ /// A container.
+ 2 │ pub const Foo = union { bar: u32 };
+   ·                         ─┬─
+   ·                          ╰── missing a `///` doc comment
+   ╰────
+  help: Add a `///` doc comment describing this public API.
+
