@@ -81,7 +81,7 @@ fn unusedDeclDiagnostic(ctx: *LinterContext, name: []const u8, span: _span.Label
 
 pub fn runOnSymbol(_: *const UnusedDecls, symbol: Symbol.Id, ctx: *LinterContext) void {
     const s = symbol.into(usize);
-    const symbols = ctx.symbols().symbols.slice();
+    const symbols = ctx.symbols().symbols;
     const references: []const Semantic.Reference.Id = symbols.items(.references)[s].items;
     // TODO: ignore write references
     // TODO: check for references by variables that are themselves unused. for

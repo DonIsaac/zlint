@@ -121,7 +121,7 @@ fn suppressesErrorsDiagnostic(
 
 pub fn runOnSymbol(_: *const UselessErrorReturn, symbol: Symbol.Id, ctx: *LinterContext) void {
     const ast = ctx.ast();
-    const symbols = ctx.symbols().symbols.slice();
+    const symbols = ctx.symbols().symbols;
     const symbol_flags: []const Symbol.Flags = symbols.items(.flags);
     const id = symbol.into(usize);
 
