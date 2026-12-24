@@ -36,7 +36,12 @@ pub const Flags = packed struct(u16) {
     // Padding
     _: u6 = 0,
 
-    pub const s_container = Flags{ .s_struct = true, .s_enum = true, .s_union = true, .s_error = true };
+    pub const s_container = Flags{
+        .s_struct = true,
+        .s_enum = true,
+        .s_union = true,
+        .s_error = true,
+    };
 
     const BitflagsMixin = util.Bitflags(Flags);
     pub const Flag = BitflagsMixin.Flag;
@@ -60,16 +65,18 @@ pub const Flags = packed struct(u16) {
     }
 };
 
+const List = std.MultiArrayList(Scope);
+
 /// Stores variable scopes created by a zig program.
 pub const Tree = struct {
     /// Indexed by scope id.
-    scopes: std.MultiArrayList(Scope),
+    scopes: Scope.List.Slice,
     /// Mappings from scopes to their descendants.
-    children: std.ArrayList(ScopeIdList),
+    children: []ScopeIdList,
 
-    bindings: std.ArrayList(SymbolIdList),
+    bindings: []SymbolIdList,
 
-    pub const empty: Tree = .{ .scopes = .empty, .children = .empty, .bindings = .empty };
+    pub const empty: Tree = .{ .scopes = .empty, .children = &.{}, .bindings = &.{} };
 
     const ScopeIdList = std.ArrayList(Scope.Id);
     const SymbolIdList = std.ArrayList(Symbol.Id);
@@ -132,17 +139,13 @@ pub const Tree = struct {
         return id;
     }
 
-    pub fn addBinding(self: *Scope.Tree, alloc: Allocator, scope_id: Scope.Id, symbol_id: Symbol.Id) Allocator.Error!void {
-        return self.bindings.items[scope_id.int()].append(alloc, symbol_id);
-    }
-
     pub fn getBindings(self: *const Scope.Tree, scope_id: Scope.Id) []const Symbol.Id {
-        return self.bindings.items[scope_id.int()].items;
+        return self.bindings[scope_id.int()].items;
     }
 
     /// Iterate over parent scopes, starting at `scope_id`. `scope_id` is the first
     /// item yielded.
-    pub fn iterParents(self: *const Scope.Tree, scope_id: Scope.Id) ScopeParentIterator {
+    pub fn iterParents(self: *const Scope.Tree, scope_id: Scope.Id) ParentIterator {
         return .{
             .curr = scope_id.into(Id.Optional),
             .parents = self.scopes.items(.parent),
@@ -207,26 +210,126 @@ pub const Tree = struct {
 
     pub fn deinit(self: *Scope.Tree, alloc: Allocator) void {
         self.scopes.deinit(alloc);
+        for (self.children) |*c| c.deinit(alloc);
+        alloc.free(self.children);
+        for (self.bindings) |*b| b.deinit(alloc);
+        alloc.free(self.bindings);
 
-        for (0..self.children.items.len) |i| {
-            var children = self.children.items[i];
-            children.deinit(alloc);
-        }
-        self.children.deinit(alloc);
-
-        for (0..self.bindings.items.len) |i| {
-            self.bindings.items[i].deinit(alloc);
-        }
-        self.bindings.deinit(alloc);
+        self.* = undefined;
     }
+
+    pub const Draft = struct {
+        /// Indexed by scope id.
+        scopes: Scope.List,
+        /// Mappings from scopes to their descendants.
+        children: std.ArrayList(ScopeIdList),
+        bindings: std.ArrayList(SymbolIdList),
+
+        pub const empty: Draft = .{
+            .scopes = .empty,
+            .children = .empty,
+            .bindings = .empty,
+        };
+
+        /// Create a new scope and insert it into the scope tree.
+        ///
+        /// ## Errors
+        /// If allocation fails. Usually due to OOM.
+        pub fn addScope(
+            self: *Draft,
+            alloc: Allocator,
+            parent: ?Scope.Id,
+            node: NodeIndex,
+            flags: Scope.Flags,
+        ) Allocator.Error!Scope.Id {
+            assert(self.scopes.len < Scope.Id.max.int());
+            const id: Scope.Id = Id.from(self.scopes.len);
+
+            // initialize the new scope
+            try self.scopes.append(alloc, Scope{
+                .id = id,
+                .node = node,
+                .parent = Id.Optional.from(parent),
+                .flags = flags,
+            });
+
+            // set up it's child list
+            try self.children.append(alloc, .empty);
+            try self.bindings.append(alloc, .empty);
+
+            // Add it to its parent's list of child scopes
+            if (parent) |parent_| {
+                const p = parent_.int();
+                assert(p < self.children.items.len);
+                var parentChildren: *ScopeIdList = &self.children.items[p];
+                try parentChildren.append(alloc, id);
+            }
+
+            // sanity check
+            assert(self.scopes.len == self.children.items.len);
+
+            return id;
+        }
+
+        pub fn getBindings(self: *const Draft, scope_id: Scope.Id) []const Symbol.Id {
+            return self.bindings.items[scope_id.int()].items;
+        }
+
+        pub fn addBinding(
+            self: *Draft,
+            alloc: Allocator,
+            scope_id: Scope.Id,
+            symbol_id: Symbol.Id,
+        ) Allocator.Error!void {
+            return self.bindings.items[scope_id.int()].append(alloc, symbol_id);
+        }
+
+        pub fn resolveBinding(
+            scopes: *const Draft,
+            symbols: *const Symbol.Table,
+            scope_id: Scope.Id,
+            name: []const u8,
+            query: BindingQuery, // todo: make comptime?
+        ) ?Symbol.Id {
+            const tree: Scope.Tree = .{
+                .scopes = scopes.scopes.slice(),
+                .bindings = scopes.bindings.items[0..scopes.bindings.items.len],
+                .children = scopes.children.items[0..scopes.children.items.len],
+            };
+            return tree.resolveBinding(symbols, scope_id, name, query);
+        }
+
+        /// Finish this draft and convert it into a ScopeTree. Memory in the
+        /// `Draft` is moved. The draft should not be used after being finalized.
+        pub fn finalize(self: *Draft, gpa: Allocator) Allocator.Error!Scope.Tree {
+            const bindings = try self.bindings.toOwnedSlice(gpa);
+            errdefer self.bindings = .fromOwnedSlice(bindings);
+            const children = try self.children.toOwnedSlice(gpa);
+            return .{
+                .scopes = self.scopes.slice(),
+                .bindings = bindings,
+                .children = children,
+            };
+        }
+
+        pub fn deinit(self: *Draft, alloc: Allocator) void {
+            self.scopes.deinit(alloc);
+            for (self.children.items) |*c| c.deinit(alloc);
+            self.children.deinit(alloc);
+            for (self.bindings.items) |*b| b.deinit(alloc);
+            self.bindings.deinit(alloc);
+
+            self.* = undefined;
+        }
+    };
 };
 
-const ScopeParentIterator = struct {
+const ParentIterator = struct {
     curr: Scope.Id.Optional,
     // tree: *const Scope.Tree,
     parents: []const Id.Optional,
 
-    pub fn next(self: *ScopeParentIterator) ?Scope.Id {
+    pub fn next(self: *ParentIterator) ?Scope.Id {
         // const parents = self.tree.scopes.items(.parent);
         const curr = self.curr.unwrap();
         if (curr) |c| {
@@ -260,15 +363,15 @@ test Flags {
     try t.expectEqual(block, block.merge(.{ .s_block = false }));
 }
 
-test "Scope.Tree.addScope" {
+test "Scope.Tree.Draft.addScope" {
     const alloc = t.allocator;
     const expectEqual = t.expectEqual;
 
-    var tree: Scope.Tree = .empty;
+    var tree: Scope.Tree.Draft = .empty;
     defer tree.deinit(alloc);
 
     const root_id = try tree.addScope(alloc, null, @fromBackingInt(0), .{ .s_top = true });
-    const root = tree.getScope(root_id);
+    const root = tree.scopes.get(root_id.into(usize));
     try expectEqual(1, tree.scopes.len);
     try expectEqual(0, root_id.int());
     try expectEqual(0, root.id.int());
@@ -276,7 +379,7 @@ test "Scope.Tree.addScope" {
     try expectEqual(root, tree.scopes.get(0));
 
     const child_id = try tree.addScope(alloc, root.id, @fromBackingInt(0), .{});
-    const child = tree.getScope(child_id);
+    const child = tree.scopes.get(child_id.into(usize));
     try expectEqual(1, child.id.int());
     try expectEqual(Scope.Flags{}, child.flags);
     try expectEqual(root.id, child.parent.unwrap().?);

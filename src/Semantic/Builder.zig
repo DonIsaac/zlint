@@ -31,7 +31,7 @@ _unresolved_references: ReferenceStack = .empty,
 parse: Semantic.Parse,
 node_links: Semantic.NodeLinks,
 symbols: Semantic.Symbol.Table,
-scopes: Semantic.Scope.Tree,
+scopes: Semantic.Scope.Tree.Draft,
 modules: Semantic.ModuleRecord,
 
 /// Present iff `Options.cfg` enabled control flow analysis. Lowers into
@@ -186,7 +186,7 @@ fn finalize(builder: *Builder, source: *const Source) Allocator.Error!Semantic {
     const semantic: Semantic = Semantic{
         .parse = builder.parse,
         .symbols = builder.symbols,
-        .scopes = builder.scopes,
+        .scopes = try builder.scopes.finalize(gpa),
         .modules = builder.modules,
         .node_links = builder.node_links,
         .cfg = cfg_,
@@ -745,7 +745,7 @@ fn visitErrorSetDecl(self: *Builder, node_id: NodeIndex) !void {
 /// ```
 fn visitContainerField(self: *Builder, node_id: NodeIndex, parsed: full.ContainerField) !void {
     const ast = self.AST();
-    const scope_flags = self.scopeTree().scopes.items(.flags)[self.currentScope().int()];
+    const scope_flags = self.scopes.scopes.items(.flags)[self.currentScope().int()];
 
     // Use the scope, not the container symbol: anonymous containers share
     // their enclosing declaration's symbol.
@@ -1881,7 +1881,7 @@ fn resolveReferencesInCurrentScope(
     const parent = self._unresolved_references.parent();
     const names = self.symbolTable().symbols.items(.name);
     const flags = self.symbolTable().symbols.items(.flags);
-    const bindings: []const Symbol.Id = self.scopeTree().getBindings(self.currentScope());
+    const bindings: []const Symbol.Id = self.scopes.getBindings(self.currentScope());
     var references = self.symbolTable().references;
     const ref_names: []const []const u8 = references.items(.identifier);
     const ref_symbols: []Symbol.Id.Optional = self.symbolTable().references.items(.symbol);
@@ -2003,7 +2003,7 @@ inline fn symbolTable(self: *Builder) *Symbol.Table {
 }
 
 /// Shorthand for getting the scope tree.
-inline fn scopeTree(self: *Builder) *Scope.Tree {
+inline fn scopeTree(self: *Builder) *Scope.Tree.Draft {
     return &self.scopes;
 }
 
@@ -2428,7 +2428,7 @@ test "catch flags apply to a while body instead of its continue expression" {
     try std.testing.expect(body_scope.flags.s_catch);
 
     const parent_id = body_scope.parent.unwrap() orelse return error.TestExpectedEqual;
-    const siblings = semantic.scopes.children.items[parent_id.int()].items;
+    const siblings = semantic.scopes.children[parent_id.int()].items;
     var continue_scope_id: ?Semantic.Scope.Id = null;
     for (siblings) |sibling_id| {
         if (sibling_id != body_scope.id) {

@@ -22,7 +22,7 @@ test "functions create a parameter list + function body scope" {
     try t.expectEqual(2, sem.scopes.getBindings(root.id).len); // `add` + implicit file-level container
 
     // root scope only has one child: the function declaration
-    var children = &sem.scopes.children.items[0];
+    var children = &sem.scopes.children[0];
     try t.expectEqual(1, children.items.len);
 
     // check the function declaration. This scope contains the parameter list
@@ -46,7 +46,7 @@ test "functions create a parameter list + function body scope" {
     }
 
     // next child is the function body
-    children = &sem.scopes.children.items[fn_decl.id.int()];
+    children = &sem.scopes.children[fn_decl.id.int()];
     try t.expectEqual(1, children.items.len);
     const fn_body: Scope = scopes.get(children.items[0].int());
     try t.expectEqual(fn_decl.id.int() + 1, fn_body.id.int());
@@ -54,7 +54,7 @@ test "functions create a parameter list + function body scope" {
     try t.expectEqual(fn_body.flags, Scope.Flags{ .s_function = true, .s_block = true });
 
     // this is the last one
-    children = &sem.scopes.children.items[fn_body.id.int()];
+    children = &sem.scopes.children[fn_body.id.int()];
     try t.expectEqual(0, children.items.len);
     try t.expectEqual(3, scopes.len); // root + decl + body
 }
