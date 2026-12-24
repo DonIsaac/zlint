@@ -172,7 +172,7 @@ pub const Table = struct {
     /// Do not write to this list directly.
     symbols: Symbol.List.Slice,
     references: std.MultiArrayList(Reference).Slice,
-    unresolved_references: []Reference.Id,
+    unresolved_references: []const Reference.Id,
 
     /// Get a symbol from the table.
     pub inline fn get(self: *const Symbol.Table, id: Symbol.Id) *const Symbol {
