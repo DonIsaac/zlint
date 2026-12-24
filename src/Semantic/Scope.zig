@@ -175,12 +175,12 @@ pub const Tree = struct {
     /// To only find symbols declared within a scope, use `getBinding`.
     pub fn resolveBinding(
         scopes: *const Scope.Tree,
-        symbols: *const Symbol.Table,
+        symbols: *const Symbol.List.Slice,
         scope_id: Scope.Id,
         name: []const u8,
         query: BindingQuery, // todo: make comptime?
     ) ?Symbol.Id {
-        const flags: []const Symbol.Flags = symbols.symbols.items(.flags);
+        const flags: []const Symbol.Flags = symbols.items(.flags);
         var it = scopes.iterParents(scope_id);
         while (it.next()) |scope| {
             if (scopes.getBinding(symbols, scope, name)) |binding| {
@@ -196,10 +196,10 @@ pub const Tree = struct {
     ///
     /// To find a binding that is referrable within a scope, but that may not have
     /// been declared in it, use `resolveBinding`.
-    fn getBinding(self: *const Scope.Tree, symbols: *const Symbol.Table, scope_id: Scope.Id, name: []const u8) ?Symbol.Id {
+    fn getBinding(self: *const Scope.Tree, symbols: *const Symbol.List.Slice, scope_id: Scope.Id, name: []const u8) ?Symbol.Id {
         // TODO: reconcile withe Semantic.getBinding()
         const bindings = self.getBindings(scope_id);
-        const names = symbols.symbols.items(.name);
+        const names = symbols.items(.name);
         for (bindings) |symbol_id| {
             if (std.mem.eql(u8, names[symbol_id.into(usize)], name)) {
                 return symbol_id;
@@ -225,7 +225,7 @@ pub const Tree = struct {
         children: std.ArrayList(ScopeIdList),
         bindings: std.ArrayList(SymbolIdList),
 
-        pub const empty: Draft = .{
+        pub const init: Draft = .{
             .scopes = .empty,
             .children = .empty,
             .bindings = .empty,
@@ -286,7 +286,7 @@ pub const Tree = struct {
 
         pub fn resolveBinding(
             scopes: *const Draft,
-            symbols: *const Symbol.Table,
+            symbols: *const Symbol.Table.Draft,
             scope_id: Scope.Id,
             name: []const u8,
             query: BindingQuery, // todo: make comptime?
@@ -296,7 +296,8 @@ pub const Tree = struct {
                 .bindings = scopes.bindings.items[0..scopes.bindings.items.len],
                 .children = scopes.children.items[0..scopes.children.items.len],
             };
-            return tree.resolveBinding(symbols, scope_id, name, query);
+
+            return tree.resolveBinding(&symbols.symbols.slice(), scope_id, name, query);
         }
 
         /// Finish this draft and convert it into a ScopeTree. Memory in the
@@ -306,7 +307,7 @@ pub const Tree = struct {
             errdefer self.bindings = .fromOwnedSlice(bindings);
             const children = try self.children.toOwnedSlice(gpa);
             return .{
-                .scopes = self.scopes.slice(),
+                .scopes = self.scopes.toOwnedSlice(),
                 .bindings = bindings,
                 .children = children,
             };
@@ -367,7 +368,7 @@ test "Scope.Tree.Draft.addScope" {
     const alloc = t.allocator;
     const expectEqual = t.expectEqual;
 
-    var tree: Scope.Tree.Draft = .empty;
+    var tree: Scope.Tree.Draft = .init;
     defer tree.deinit(alloc);
 
     const root_id = try tree.addScope(alloc, null, @fromBackingInt(0), .{ .s_top = true });

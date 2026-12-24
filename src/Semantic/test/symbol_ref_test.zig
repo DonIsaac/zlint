@@ -27,7 +27,7 @@ test "references record where and how a symbol is used" {
 
     // 0: root, 1: function signature (and params), 2: function body
     try t.expectEqual(3, scopes.len());
-    try t.expectEqual(0, symbols.unresolved_references.items.len);
+    try t.expectEqual(0, symbols.unresolved_references.len);
 
     const x: Symbol.Id = symbols.getSymbolNamed("x") orelse {
         @panic("Could not find variable `x`.");
@@ -886,7 +886,7 @@ test "symbols referenced before their declaration" {
 /// Collect the names of every reference left in `unresolved_references`.
 fn unresolvedNames(sem: *const Semantic, buf: [][]const u8) [][]const u8 {
     const identifiers = sem.symbols.references.items(.identifier);
-    const unresolved = sem.symbols.unresolved_references.items;
+    const unresolved = sem.symbols.unresolved_references;
     for (unresolved, 0..) |ref_id, i| buf[i] = identifiers[ref_id.int()];
     return buf[0..unresolved.len];
 }
@@ -939,7 +939,7 @@ test "arbitrary-width integer types resolve as primitives" {
     const references = sem.symbols.references;
     try t.expectEqualDeep(&[_][]const u8{ "u1", "i2", "u0" }, references.items(.identifier));
     for (references.items(.flags)) |flags| try t.expect(flags.primitive);
-    try t.expectEqual(0, sem.symbols.unresolved_references.items.len);
+    try t.expectEqual(0, sem.symbols.unresolved_references.len);
 }
 
 // The parser reports every `name,` field as tuple-like with `type_expr` pointing
@@ -978,6 +978,6 @@ test "untyped enum and union members are declarations, not references" {
         }
         try t.expectEqualDeep(case.members, members.items);
         try t.expectEqualDeep(case.references, sem.symbols.references.items(.identifier));
-        try t.expectEqual(0, sem.symbols.unresolved_references.items.len);
+        try t.expectEqual(0, sem.symbols.unresolved_references.len);
     }
 }
