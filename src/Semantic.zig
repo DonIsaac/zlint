@@ -77,15 +77,6 @@ pub fn getBinding(self: *const Semantic, scope_id: Scope.Id, name: []const u8) ?
     return null;
 }
 
-pub const BindingQuery = struct {
-    /// Symbols that have these flags will be skipped.
-    exclude: Symbol.Flags,
-
-    pub const all: BindingQuery = .{ .exclude = .{} };
-    /// Declarations only. Filters out container fields.
-    pub const decls: BindingQuery = .{ .exclude = .{ .s_member = true } };
-};
-
 /// Find an in-scope symbol bound to an identifier name.
 ///
 /// To only find symbols declared within a scope, use `getBinding`.
@@ -93,18 +84,9 @@ pub fn resolveBinding(
     self: *const Semantic,
     scope_id: Scope.Id,
     name: []const u8,
-    query: BindingQuery,
+    query: Scope.Tree.BindingQuery,
 ) ?Symbol.Id {
-    const flags: []const Symbol.Flags = self.symbols.symbols.items(.flags);
-    var it = self.scopes.iterParents(scope_id);
-    while (it.next()) |scope| {
-        if (self.getBinding(scope, name)) |binding| {
-            if (query.exclude.isEmpty()) return binding;
-            const flag = flags[binding.into(usize)];
-            if (!flag.contains(query.exclude)) return binding;
-        }
-    }
-    return null;
+    return self.scopes.resolveBinding(&self.symbols, scope_id, name, query);
 }
 
 pub fn deinit(self: *Semantic) void {
@@ -116,7 +98,6 @@ pub fn deinit(self: *Semantic) void {
     self.symbols.deinit(self._gpa);
     self.scopes.deinit(self._gpa);
     self.modules.deinit(self._gpa);
-    // SAFETY: *self is no longer valid after deinitilization.
     self.* = undefined;
 }
 
