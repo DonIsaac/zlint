@@ -104,25 +104,23 @@ pub fn lintSource(
 ) (LintError || Allocator.Error)!void {
     // FIXME: empty sources break something but i forget what
     if (source.text().len == 0) return;
-    var builder = Semantic.Builder.init(self.allocator);
-    builder.withSource(source);
-    builder.withCfg(self._enable_cfg);
-    defer builder.deinit();
-
-    var semantic_result = builder.build(source.text()) catch |e| {
-        errors.* = builder._errors.toManaged(self.allocator);
+    var build_errors: std.ArrayList(Error) = .empty;
+    var semantic = Semantic.Builder.build(self.allocator, source, .{
+        .cfg = self._enable_cfg,
+        .errors = &build_errors,
+    }) catch |e| {
+        errors.* = build_errors.toManaged(self.allocator);
         return switch (e) {
             error.ParseFailed => LintError.ParseFailed,
             else => LintError.AnalysisFailed,
         };
     };
-    if (semantic_result.hasErrors()) {
-        errors.* = builder._errors.toManaged(self.allocator);
-        semantic_result.value.deinit();
+    defer semantic.deinit();
+    if (build_errors.items.len > 0) {
+        errors.* = build_errors.toManaged(self.allocator);
         return LintError.AnalysisFailed;
     }
-    defer semantic_result.deinit();
-    const semantic = semantic_result.value;
+    build_errors.deinit(self.allocator);
 
     var diagnostics_: ?Linter.Diagnostic.List = null;
     // NOTE: errors are moved into reporter, so only the list itself gets

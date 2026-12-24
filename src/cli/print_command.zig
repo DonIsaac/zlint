@@ -14,6 +14,7 @@ const Allocator = std.mem.Allocator;
 const Options = @import("../cli/Options.zig");
 const Source = @import("zlint").Source;
 const Semantic = @import("zlint").Semantic;
+const Error = @import("zlint").Error;
 
 const Printer = @import("zlint").printer.Printer;
 const AstPrinter = @import("zlint").printer.AstPrinter;
@@ -22,17 +23,16 @@ const SemanticPrinter = @import("zlint").printer.SemanticPrinter;
 /// Borrows source.
 pub fn parseAndPrint(alloc: Allocator, io_: io, opts: Options, source: Source, writer_: ?*io.Writer) !void {
     var buf: [4096]u8 = undefined;
-    var builder = Semantic.Builder.init(alloc);
-    defer builder.deinit();
-    var sema_result = try builder.build(source.text());
-    defer sema_result.deinit();
-    if (sema_result.hasErrors()) {
-        for (sema_result.errors.items) |err| {
+    var errors: std.ArrayList(Error) = .empty;
+    defer Error.deinitList(&errors, alloc);
+    var sema = try Semantic.Builder.build(alloc, &source, .{ .errors = &errors });
+    defer sema.deinit();
+    if (errors.items.len > 0) {
+        for (errors.items) |err| {
             std.debug.print("{s}\n", .{err.message.str});
         }
         return;
     }
-    const sema = &sema_result.value;
     var stdout: ?io.File.Writer = null;
     defer if (stdout) |*out| out.interface.flush() catch @panic("failed to flush writer");
     var writer = writer_ orelse blk: {
@@ -44,7 +44,7 @@ pub fn parseAndPrint(alloc: Allocator, io_: io, opts: Options, source: Source, w
     defer printer.deinit();
     var ast_printer = AstPrinter.new(&printer, .{ .verbose = opts.verbose }, source, &sema.parse.ast);
     ast_printer.setNodeLinks(&sema.node_links);
-    var semantic_printer = SemanticPrinter.new(&printer, &sema_result.value);
+    var semantic_printer = SemanticPrinter.new(&printer, &sema);
 
     try printer.pushObject();
     defer printer.pop();
@@ -62,13 +62,12 @@ pub fn parseAndPrint(alloc: Allocator, io_: io, opts: Options, source: Source, w
 /// Graphviz DOT.
 pub fn printCfg(alloc: Allocator, io_: io, opts: Options, source: Source, writer_: ?*io.Writer) !void {
     var buf: [4096]u8 = undefined;
-    var builder = Semantic.Builder.init(alloc);
-    defer builder.deinit();
-    builder.withCfg(true);
-    var sema_result = try builder.build(source.text());
-    defer sema_result.deinit();
-    if (sema_result.hasErrors()) {
-        for (sema_result.errors.items) |err| {
+    var errors: std.ArrayList(Error) = .empty;
+    defer Error.deinitList(&errors, alloc);
+    var sema = try Semantic.Builder.build(alloc, &source, .{ .cfg = true, .errors = &errors });
+    defer sema.deinit();
+    if (errors.items.len > 0) {
+        for (errors.items) |err| {
             std.debug.print("{s}\n", .{err.message.str});
         }
         return;
@@ -82,7 +81,7 @@ pub fn printCfg(alloc: Allocator, io_: io, opts: Options, source: Source, writer
     };
     defer writer.flush() catch @panic("failed to flush writer");
 
-    try Semantic.Cfg.dot.render(alloc, &sema_result.value, writer, .{
+    try Semantic.Cfg.dot.render(alloc, &sema, writer, .{
         .decls = opts.cfg_decls,
         .title = if (opts.args.items.len > 0) opts.args.items[0] else null,
     });

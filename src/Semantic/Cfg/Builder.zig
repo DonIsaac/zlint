@@ -1,6 +1,6 @@
 //! Mutable state machine that lowers Zig's AST into a `Cfg`.
 //!
-//! `SemanticBuilder` drives this as it walks the tree. Every method is a no-op
+//! `Semantic.Builder` drives this as it walks the tree. Every method is a no-op
 //! when no container is open, so hooks may be called unconditionally.
 //!
 //! ## Known limitations
@@ -841,23 +841,8 @@ const Symbol = Semantic.Symbol;
 const assert = util.assert;
 
 const t = std.testing;
-
-/// Analyze `src` with CFG construction enabled. Caller owns the `Semantic`.
-fn buildCfg(src: [:0]const u8) !Semantic {
-    var builder: Semantic.Builder = .init(t.allocator);
-    defer builder.deinit();
-    builder.withCfg(true);
-
-    var result = builder.build(src) catch |e| {
-        std.debug.print("Analysis failed on source:\n\n{s}\n\n", .{src});
-        return e;
-    };
-    defer result.deinitErrors();
-    errdefer result.value.deinit();
-    try t.expect(!result.hasErrors());
-
-    return result.value;
-}
+const test_util = @import("../test/util.zig");
+const buildCfg = test_util.buildCfg;
 
 /// The unique successor of `from` reached by a `kind` edge.
 fn succ(cfg: *const Cfg, from: BasicBlock.Id, kind: Edge.Kind) !BasicBlock.Id {
@@ -1357,18 +1342,15 @@ test "inline loops keep their shape and are marked comptime" {
 }
 
 test "the CFG is not built unless it is enabled" {
-    var builder: Semantic.Builder = .init(t.allocator);
-    defer builder.deinit();
+    var semantic = try test_util.build("fn f(a: bool) void { if (a) return; while (a) {} }");
+    defer semantic.deinit();
 
-    var result = try builder.build("fn f(a: bool) void { if (a) return; while (a) {} }");
-    defer result.deinit();
-
-    try t.expectEqual(0, result.value.cfg.len());
-    try t.expectEqual(0, result.value.cfg.containers.len);
-    try t.expectEqual(0, result.value.cfg.instructions.len);
-    try t.expectEqual(0, result.value.cfg.successors.items.len);
+    try t.expectEqual(0, semantic.cfg.len());
+    try t.expectEqual(0, semantic.cfg.containers.len);
+    try t.expectEqual(0, semantic.cfg.instructions.len);
+    try t.expectEqual(0, semantic.cfg.successors.items.len);
     // the node -> block map is never allocated
-    try t.expectEqual(0, result.value.node_links.blocks.items.len);
+    try t.expectEqual(0, semantic.node_links.blocks.items.len);
 }
 
 test "finalize invariants hold over large real files" {

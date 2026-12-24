@@ -36,12 +36,14 @@ pub fn globalTeardown(_: Allocator) void {
 }
 
 fn testSemantic(alloc: Allocator, source: *const Source) !void {
-    var builder = zlint.Semantic.Builder.init(alloc);
-    defer builder.deinit();
-    builder.withCfg(true);
-    var res = try builder.build(source.text());
-    defer res.deinit();
-    if (res.hasErrors()) return error.AnalysisFailed;
+    var errors: std.ArrayList(zlint.Error) = .empty;
+    defer zlint.Error.deinitList(&errors, alloc);
+    var sema = try zlint.Semantic.Builder.build(alloc, source, .{
+        .cfg = true,
+        .errors = &errors,
+    });
+    defer sema.deinit();
+    if (errors.items.len > 0) return error.AnalysisFailed;
 }
 
 pub fn run(alloc: Allocator) !void {
