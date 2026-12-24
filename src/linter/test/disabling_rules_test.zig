@@ -37,17 +37,14 @@ fn lintSource(source_text: []const u8, config: Config) !?ErrorList {
     );
     defer src.deinit();
 
-    var builder = Semantic.Builder.init(t.allocator);
-    builder.withSource(&src);
-    defer builder.deinit();
-    var res = try builder.build(src.text());
-    defer res.deinit();
+    var semantic = try Semantic.Builder.build(t.allocator, &src, .{});
+    defer semantic.deinit();
 
     var linter = try Linter.init(t.allocator, .{ .arena = &arena, .config = config });
     defer linter.deinit();
 
     var errors: ?ErrorList = null;
-    linter.runOnSource(std.testing.io, &res.value, &src, &errors) catch |e| switch (e) {
+    linter.runOnSource(std.testing.io, &semantic, &src, &errors) catch |e| switch (e) {
         error.LintingFailed => {},
         else => return e,
     };

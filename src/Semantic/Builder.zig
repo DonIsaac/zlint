@@ -1,20 +1,7 @@
-// Important things I've learned about Zig's AST:
-//
-// For nodes:
-// - tags .foo and .foo_semicolon are the same.
-// - if there's a .foo and .foo_two tag, then
-//   - .foo_two has its data in the `opt_node_and_opt_node` (or similar) Data variant
-//   - .foo's data is in an `extra_range` variant that indexes into `ast.extra_data`.
-//     That gets the variable-len list of child nodes.
-//
-
-const SemanticBuilder = @This();
+const Builder = @This();
 
 _gpa: Allocator,
 _arena: ArenaAllocator,
-
-_source_code: ?_source.ArcStr = null,
-_source_path: ?[]const u8 = null,
 
 // states
 _curr_scope_flags: Scope.Flags = .empty,
@@ -47,16 +34,12 @@ symbols: Semantic.Symbol.Table,
 scopes: Semantic.Scope.Tree,
 modules: Semantic.ModuleRecord,
 
-/// Present iff `withCfg` enabled control flow analysis. Lowers into
+/// Present iff `Options.cfg` enabled control flow analysis. Lowers into
 /// `_cfg_draft`, which `build` finalizes into `Semantic.cfg`.
 _cfg: ?Cfg.Builder = null,
 _cfg_draft: Cfg.Draft = .empty,
-/// Errors encountered during parsing and analysis.
-///
-/// Errors in this list are allocated using this list's allocator.
-_errors: std.ArrayList(Error) = .empty,
+_errors: ?*std.ArrayList(Error) = null,
 
-pub const Result = Error.Result(Semantic);
 pub const SemanticError = error{
     ParseFailed,
     /// Expected `ast.fullFoo` to return `Some(foo)` but it returned `None`,
@@ -68,31 +51,14 @@ pub const SemanticError = error{
     FileTooBig,
 } || Allocator.Error;
 
-pub fn init(gpa: Allocator) SemanticBuilder {
-    return .{
-        ._gpa = gpa,
-        // SAFETY: set in build.
-        // TODO: refactor so this isn't needed
-        .parse = undefined,
-        .node_links = .empty,
-        .symbols = .empty,
-        .scopes = .empty,
-        .modules = .empty,
-        ._arena = ArenaAllocator.init(gpa),
-    };
-}
-
-pub fn withSource(self: *SemanticBuilder, source: *const _source.Source) void {
-    if (self._source_code) |*s| s.deinit();
-    self._source_code = source.contents.clone();
-    self._source_path = source.pathname;
-}
-
-/// Enable control flow analysis
-pub fn withCfg(self: *SemanticBuilder, enable: bool) void {
-    assert(self._cfg == null);
-    if (enable) self._cfg = .{ .draft = &self._cfg_draft };
-}
+pub const Options = struct {
+    /// Enable control flow analysis. Off by default.
+    cfg: bool = false,
+    /// When provided, diagnostics collected during parsing and semantic
+    /// analysis will be stored here. Caller owns the memory. Allocated with
+    /// `gpa`.
+    errors: ?*std.ArrayList(Error) = null,
+};
 
 /// Parse and analyze a Zig source file.
 ///
@@ -100,35 +66,53 @@ pub fn withCfg(self: *SemanticBuilder, enable: bool) void {
 /// - Binding symbols to a symbol table
 /// - Scope analysis
 ///
-/// Parse and analysis errors are collected in the returned `Result`. An
+/// Parse and analysis errors are collected in `options.errors`. An
 /// error union variant is only ever returned for fatal errors, such as (but not limited to):
 /// - Allocation failures (e.g. out of memory)
 /// - Unexpected nulls
 /// - Out-of-bounds access
 ///
-/// In some  cases, SemanticBuilder may choose to panic instead of
+/// In some  cases, Semantic.Builder may choose to panic instead of
 /// returning an error union. These assertions produce better release
 /// binaries and catch bugs earlier.
-pub fn build(builder: *SemanticBuilder, source: [:0]const u8) SemanticError!Result {
-    // NOTE: ast is moved
-    const gpa = builder._gpa;
-    const arena = builder._arena.allocator();
-    var parse, const stats = try Semantic.Parse.build(arena, source);
-    builder.parse = parse;
+pub fn build(gpa: Allocator, source: *const Source, options: Options) SemanticError!Semantic {
+    var arena = ArenaAllocator.init(gpa);
+    errdefer arena.deinit();
+    const parse, const stats = try Semantic.Parse.build(arena.allocator(), source.text());
+
+    var builder: Builder = .{
+        ._gpa = gpa,
+        ._arena = arena,
+        ._errors = options.errors,
+        .parse = parse,
+        .node_links = .empty,
+        .symbols = .empty,
+        .scopes = .empty,
+        .modules = .empty,
+    };
+    defer builder.deinit();
+    errdefer {
+        builder.node_links.deinit(gpa);
+        builder.symbols.deinit(gpa);
+        builder.scopes.deinit(gpa);
+        builder.modules.deinit(gpa);
+    }
+    if (options.cfg) builder._cfg = .{ .draft = &builder._cfg_draft };
+
+    const ast = &builder.parse.ast;
 
     // Record parse errors
-    if (parse.ast.errors.len > 0) {
-        try builder._errors.ensureUnusedCapacity(builder._gpa, parse.ast.errors.len);
-        for (parse.ast.errors) |ast_err| {
+    if (options.errors) |errors| {
+        try errors.ensureUnusedCapacity(gpa, ast.errors.len);
+        for (ast.errors) |ast_err| {
             // Not an error. TODO: verify this assumption
             if (ast_err.is_note) continue;
-            try builder.addAstError(&parse.ast, ast_err);
+            errors.appendAssumeCapacity(try addAstError(gpa, source, ast, ast_err));
         }
     }
 
-    const node_count = parse.ast.nodes.len;
-    builder.node_links = try NodeLinks.init(gpa, &parse.ast);
-    errdefer builder.node_links.deinit(gpa);
+    const node_count = ast.nodes.len;
+    builder.node_links = try NodeLinks.init(gpa, ast);
     assert(node_count == builder.node_links.parents.items.len);
     assert(node_count == builder.node_links.scopes.items.len);
 
@@ -139,16 +123,7 @@ pub fn build(builder: *SemanticBuilder, source: [:0]const u8) SemanticError!Resu
     // building? (avg over a representative sample of real Zig files.)
     try builder._node_stack.ensureTotalCapacity(gpa, @max(node_count, 32) >> 2);
 
-    errdefer {
-        builder.symbols.deinit(gpa);
-        builder.scopes.deinit(gpa);
-        if (builder._cfg) |*c| c.deinit(gpa);
-        builder.modules.deinit(gpa);
-    }
-
-    if (builder._cfg) |*c| {
-        // Re-anchor in case the builder struct was moved since `withCfg`.
-        c.draft = &builder._cfg_draft;
+    if (options.cfg) {
         try builder.node_links.blocks.ensureTotalCapacityPrecise(gpa, node_count);
         builder.node_links.blocks.appendNTimesAssumeCapacity(.none, node_count);
     }
@@ -181,13 +156,12 @@ pub fn build(builder: *SemanticBuilder, source: [:0]const u8) SemanticError!Resu
         else => std.debug.panic("Expected 0 or 1 frame, got {d}", .{unresolved_frame_count}),
     }
 
-    const semantic = try builder.finalize();
-    return Result.new(builder._gpa, semantic, builder._errors);
+    return builder.finalize(source);
 }
 
 /// Deinitialize build-specific resources. Errors and the constructed
 /// `Semantic` instance are left untouched.
-pub fn deinit(self: *SemanticBuilder) void {
+fn deinit(self: *Builder) void {
     if (self._cfg) |*c| {
         c.deinit(self._gpa);
         self._cfg_draft.deinit(self._gpa);
@@ -197,18 +171,16 @@ pub fn deinit(self: *SemanticBuilder) void {
     self._symbol_stack.deinit(self._gpa);
     self._node_stack.deinit(self._gpa);
     self._unresolved_references.deinit(self._gpa);
-    if (self._source_code) |*src| src.deinit();
 }
 
-fn finalize(builder: *SemanticBuilder) Allocator.Error!Semantic {
+fn finalize(builder: *Builder, source: *const Source) Allocator.Error!Semantic {
     const gpa = builder._gpa;
     const cfg_: Cfg = if (builder._cfg) |*c| blk: {
         try builder.resolvePendingCalls(c);
-        defer {
-            c.deinit(gpa);
-            builder._cfg = null;
-        }
-        break :blk try builder._cfg_draft.finalize(gpa);
+        const finalized = try builder._cfg_draft.finalize(gpa);
+        c.deinit(gpa);
+        builder._cfg = null;
+        break :blk finalized;
     } else .empty;
 
     const semantic: Semantic = Semantic{
@@ -220,6 +192,7 @@ fn finalize(builder: *SemanticBuilder) Allocator.Error!Semantic {
         .cfg = cfg_,
         ._gpa = gpa,
         ._arena = builder._arena,
+        ._source = source.contents.clone(),
     };
     return semantic;
 }
@@ -233,7 +206,7 @@ fn finalize(builder: *SemanticBuilder) Allocator.Error!Semantic {
 /// Null and bounds checks are performed here, while actual logic is
 /// handled by `visitNode`. This lets us inline checks within caller
 /// functions, reducing unnecessary branching and stack pointer pushes.
-fn visit(self: *SemanticBuilder, node_id: NodeIndex) SemanticError!void {
+fn visit(self: *Builder, node_id: NodeIndex) SemanticError!void {
     if (node_id == .root) return;
     if (@backingInt(node_id) >= self.AST().nodes.len) {
         @branchHint(.cold);
@@ -244,17 +217,17 @@ fn visit(self: *SemanticBuilder, node_id: NodeIndex) SemanticError!void {
 }
 
 /// Visit an optional node. Unwraps the OptionalIndex and visits if present.
-fn visitOptional(self: *SemanticBuilder, opt: Node.OptionalIndex) SemanticError!void {
+fn visitOptional(self: *Builder, opt: Node.OptionalIndex) SemanticError!void {
     if (opt.unwrap()) |node_id| return self.visit(node_id);
 }
 
 /// Like `visitOptional`, but turns off `read`/`write` reference flags and turns on `type`.
-fn visitOptionalType(self: *SemanticBuilder, opt: Node.OptionalIndex) SemanticError!void {
+fn visitOptionalType(self: *Builder, opt: Node.OptionalIndex) SemanticError!void {
     if (opt.unwrap()) |node_id| return self.visitType(node_id);
 }
 
 /// Visit a node in the AST. Do not call this directly, use `visit` instead.
-fn visitNode(self: *SemanticBuilder, node_id: NodeIndex) SemanticError!void {
+fn visitNode(self: *Builder, node_id: NodeIndex) SemanticError!void {
     const ast = self.AST();
     const tag: Ast.Node.Tag = ast.nodeTag(node_id);
 
@@ -637,14 +610,14 @@ fn visitNode(self: *SemanticBuilder, node_id: NodeIndex) SemanticError!void {
 }
 
 /// Like `visit`, but turns off `read`/`write` reference flags and turns on `type`.
-fn visitType(self: *SemanticBuilder, node_id: NodeIndex) callconv(util.@"inline") !void {
+fn visitType(self: *Builder, node_id: NodeIndex) callconv(util.@"inline") !void {
     const prev = self.takeReferenceFlags();
     defer self._curr_reference_flags = prev;
     self._curr_reference_flags.type = true;
     try self.visit(node_id);
 }
 
-fn visitRecursiveSlice(self: *SemanticBuilder, node_id: NodeIndex) callconv(util.@"inline") !void {
+fn visitRecursiveSlice(self: *Builder, node_id: NodeIndex) callconv(util.@"inline") !void {
     const range = self.getNodeData(node_id).extra_range;
     const ast = self.AST();
     const children = ast.extraDataSlice(range, Node.Index);
@@ -654,7 +627,7 @@ fn visitRecursiveSlice(self: *SemanticBuilder, node_id: NodeIndex) callconv(util
 }
 
 // TODO: inline after we're done debugging
-fn visitBlock(self: *SemanticBuilder, statements: []const NodeIndex) !void {
+fn visitBlock(self: *Builder, statements: []const NodeIndex) !void {
     const NON_COMPTIME_BLOCKS: Scope.Flags = .{ .s_test = true, .s_block = true, .s_function = true };
     const ast = self.AST();
     const is_root = self.currentScope() == .root;
@@ -693,7 +666,7 @@ fn visitBlock(self: *SemanticBuilder, statements: []const NodeIndex) !void {
     if (self.cfg()) |c| c.endLabeledBlock(self._gpa, join);
 }
 
-fn visitContainer(self: *SemanticBuilder, container: full.ContainerDecl) !void {
+fn visitContainer(self: *Builder, container: full.ContainerDecl) !void {
     const ast = self.AST();
     const container_tag = ast.tokenTag(container.ast.main_token);
     const scope_flags: Scope.Flags, var symbol_flags: Symbol.Flags = switch (container_tag) {
@@ -727,7 +700,7 @@ fn visitContainer(self: *SemanticBuilder, container: full.ContainerDecl) !void {
     }
 }
 
-fn visitErrorSetDecl(self: *SemanticBuilder, node_id: NodeIndex) !void {
+fn visitErrorSetDecl(self: *Builder, node_id: NodeIndex) !void {
     const tags: []const Token.Tag = self.AST().tokens.items(.tag);
 
     var curr_tok = self.getNodeData(node_id).token_and_token[1];
@@ -770,7 +743,7 @@ fn visitErrorSetDecl(self: *SemanticBuilder, node_id: NodeIndex) !void {
 ///   bar: u32    // <-- This is a container field. It is always Symbol.Visibility.public.
 /// };            //     It is added to Foo's member table.
 /// ```
-fn visitContainerField(self: *SemanticBuilder, node_id: NodeIndex, parsed: full.ContainerField) !void {
+fn visitContainerField(self: *Builder, node_id: NodeIndex, parsed: full.ContainerField) !void {
     const ast = self.AST();
     const scope_flags = self.scopeTree().scopes.items(.flags)[self.currentScope().int()];
 
@@ -809,7 +782,7 @@ fn visitContainerField(self: *SemanticBuilder, node_id: NodeIndex, parsed: full.
 /// Visit a variable declaration. Global declarations are visited
 /// separately, because their lhs/rhs nodes and main token mean different
 /// things.
-fn visitVarDecl(self: *SemanticBuilder, node_id: NodeIndex, var_decl: full.VarDecl) !void {
+fn visitVarDecl(self: *Builder, node_id: NodeIndex, var_decl: full.VarDecl) !void {
     const ast = self.AST();
     const main_token: TokenIndex = ast.nodeMainToken(node_id);
 
@@ -880,7 +853,7 @@ fn visitVarDecl(self: *SemanticBuilder, node_id: NodeIndex, var_decl: full.VarDe
 
 // ================================ ASSIGNMENT =================================
 
-fn visitAssignment(self: *SemanticBuilder, node_id: NodeIndex, tag: Node.Tag) SemanticError!void {
+fn visitAssignment(self: *Builder, node_id: NodeIndex, tag: Node.Tag) SemanticError!void {
     const does_read_lhs = tag != .assign;
     const pair = self.getNodeData(node_id).node_and_node;
     const flags = self._curr_reference_flags;
@@ -900,7 +873,7 @@ fn visitAssignment(self: *SemanticBuilder, node_id: NodeIndex, tag: Node.Tag) Se
 }
 
 fn visitAssignDestructure(
-    self: *SemanticBuilder,
+    self: *Builder,
     _: NodeIndex,
     destructure: full.AssignDestructure,
 ) SemanticError!void {
@@ -940,7 +913,7 @@ fn visitAssignDestructure(
 
 /// Non-`var`/`const` destructuring targets: identifiers are writes; `a.b` / `a[i]` / `*p` use
 /// read flags for address operands (same idea as `visitSlice`).
-fn visitAssignmentTarget(self: *SemanticBuilder, node_id: NodeIndex) SemanticError!void {
+fn visitAssignmentTarget(self: *Builder, node_id: NodeIndex) SemanticError!void {
     if (node_id == .root) return;
 
     const ast = self.AST();
@@ -973,7 +946,7 @@ fn visitAssignmentTarget(self: *SemanticBuilder, node_id: NodeIndex) SemanticErr
     }
 }
 
-fn visitAssignmentTargetReadOperand(self: *SemanticBuilder, node_id: NodeIndex, member: bool) SemanticError!void {
+fn visitAssignmentTargetReadOperand(self: *Builder, node_id: NodeIndex, member: bool) SemanticError!void {
     const prev = self.takeReferenceFlags();
     defer self._curr_reference_flags = prev;
     self._curr_reference_flags.read = true;
@@ -985,7 +958,7 @@ fn visitAssignmentTargetReadOperand(self: *SemanticBuilder, node_id: NodeIndex, 
 
 // ========================= VARIABLE/FIELD REFERENCES  ========================
 
-fn visitIdentifier(self: *SemanticBuilder, node_id: NodeIndex) !void {
+fn visitIdentifier(self: *Builder, node_id: NodeIndex) !void {
     const identifier = try self.assertToken(self.AST().nodeMainToken(node_id), .identifier);
     const identifier_name = self.tokenSlice(identifier);
 
@@ -1007,7 +980,7 @@ fn visitIdentifier(self: *SemanticBuilder, node_id: NodeIndex) !void {
     });
 }
 
-fn visitFieldAccess(self: *SemanticBuilder, node_id: NodeIndex) callconv(util.@"inline") !void {
+fn visitFieldAccess(self: *Builder, node_id: NodeIndex) callconv(util.@"inline") !void {
     // TODO: record a reference for the field name itself
     const lhs = self.getNodeData(node_id).node_and_token[0];
     const prev = self._curr_reference_flags;
@@ -1016,7 +989,7 @@ fn visitFieldAccess(self: *SemanticBuilder, node_id: NodeIndex) callconv(util.@"
     return self.visit(lhs);
 }
 
-fn visitArrayAccess(self: *SemanticBuilder, node_id: NodeIndex) !void {
+fn visitArrayAccess(self: *Builder, node_id: NodeIndex) !void {
     const ast = self.AST();
     const array, const index = ast.nodeData(node_id).node_and_node;
     const prev = self._curr_reference_flags;
@@ -1049,7 +1022,7 @@ fn isMemberBase(ast: *const Ast, node: NodeIndex) bool {
     };
 }
 
-fn visitSlice(self: *SemanticBuilder, _: NodeIndex, slice: full.Slice) !void {
+fn visitSlice(self: *Builder, _: NodeIndex, slice: full.Slice) !void {
     const prev = self.takeReferenceFlags();
     defer self._curr_reference_flags = prev;
     self._curr_reference_flags.read = true;
@@ -1062,7 +1035,7 @@ fn visitSlice(self: *SemanticBuilder, _: NodeIndex, slice: full.Slice) !void {
     try self.visit(slice.ast.sliced);
 }
 
-fn visitPtrType(self: *SemanticBuilder, ptr: full.PtrType) !void {
+fn visitPtrType(self: *Builder, ptr: full.PtrType) !void {
     try self.visitOptional(ptr.ast.align_node);
     try self.visitOptional(ptr.ast.addrspace_node);
     try self.visitOptional(ptr.ast.sentinel);
@@ -1073,14 +1046,14 @@ fn visitPtrType(self: *SemanticBuilder, ptr: full.PtrType) !void {
 
 // =============================================================================
 
-fn visitArrayInit(self: *SemanticBuilder, _: NodeIndex, arr: full.ArrayInit) callconv(util.@"inline") !void {
+fn visitArrayInit(self: *Builder, _: NodeIndex, arr: full.ArrayInit) callconv(util.@"inline") !void {
     try self.visitOptionalType(arr.ast.type_expr);
     for (arr.ast.elements) |el| {
         try self.visit(el);
     }
 }
 
-fn visitStructInit(self: *SemanticBuilder, _: NodeIndex, @"struct": full.StructInit) callconv(util.@"inline") !void {
+fn visitStructInit(self: *Builder, _: NodeIndex, @"struct": full.StructInit) callconv(util.@"inline") !void {
     try self.visitOptional(@"struct".ast.type_expr);
     for (@"struct".ast.fields) |field| {
         try self.visit(field);
@@ -1088,7 +1061,7 @@ fn visitStructInit(self: *SemanticBuilder, _: NodeIndex, @"struct": full.StructI
 }
 // ============================== STATEMENTS ===============================
 
-fn visitWhile(self: *SemanticBuilder, node_id: NodeIndex, while_stmt: full.While) callconv(util.@"inline") !void {
+fn visitWhile(self: *Builder, node_id: NodeIndex, while_stmt: full.While) callconv(util.@"inline") !void {
     const ast = while_stmt.ast;
 
     var loop: Cfg.Builder.Loop = .{};
@@ -1155,7 +1128,7 @@ fn visitWhile(self: *SemanticBuilder, node_id: NodeIndex, while_stmt: full.While
     if (self.cfg()) |c| c.endLoop(self._gpa, &loop);
 }
 
-fn visitFor(self: *SemanticBuilder, node: NodeIndex, for_stmt: full.For) callconv(util.@"inline") !void {
+fn visitFor(self: *Builder, node: NodeIndex, for_stmt: full.For) callconv(util.@"inline") !void {
     for (for_stmt.ast.inputs) |input| {
         try self.visit(input);
     }
@@ -1206,7 +1179,7 @@ fn visitFor(self: *SemanticBuilder, node: NodeIndex, for_stmt: full.For) callcon
     if (self.cfg()) |c| c.endLoop(self._gpa, &loop);
 }
 
-fn visitIf(self: *SemanticBuilder, node_id: NodeIndex, if_stmt: full.If) callconv(util.@"inline") !void {
+fn visitIf(self: *Builder, node_id: NodeIndex, if_stmt: full.If) callconv(util.@"inline") !void {
     const ast = self.AST();
     const tags = ast.tokens.items(.tag);
     const is_error = if_stmt.error_token != null;
@@ -1268,7 +1241,7 @@ fn visitIf(self: *SemanticBuilder, node_id: NodeIndex, if_stmt: full.If) callcon
     if (self.cfg()) |c| c.endBranch(self._gpa, branch);
 }
 
-fn visitSwitch(self: *SemanticBuilder, node_id: NodeIndex, @"switch": full.Switch) !void {
+fn visitSwitch(self: *Builder, node_id: NodeIndex, @"switch": full.Switch) !void {
     const ast = @"switch".ast;
     const tree = self.AST();
 
@@ -1294,7 +1267,7 @@ fn visitSwitch(self: *SemanticBuilder, node_id: NodeIndex, @"switch": full.Switc
     if (self.cfg()) |c| c.endSwitch(self._gpa, &sw, has_else);
 }
 
-fn visitSwitchCase(self: *SemanticBuilder, node: NodeIndex, case: full.SwitchCase) !void {
+fn visitSwitchCase(self: *Builder, node: NodeIndex, case: full.SwitchCase) !void {
     for (case.ast.values) |value| try self.visit(value);
 
     const payload_token = case.payload_token orelse return self.visit(case.ast.target_expr);
@@ -1325,7 +1298,7 @@ fn visitSwitchCase(self: *SemanticBuilder, node: NodeIndex, case: full.SwitchCas
     return self.visit(case.ast.target_expr);
 }
 
-fn visitCatch(self: *SemanticBuilder, node_id: NodeIndex) !void {
+fn visitCatch(self: *Builder, node_id: NodeIndex) !void {
     const ast = self.AST();
     const token_tags: []Token.Tag = ast.tokens.items(.tag);
     const pair = self.getNodeData(node_id).node_and_node;
@@ -1372,7 +1345,7 @@ fn visitCatch(self: *SemanticBuilder, node_id: NodeIndex) !void {
 
 /// Derive `Symbol.Flags` for a function from its `extern`/`export`/`inline`
 /// modifier. `inline`/`noinline` contribute nothing.
-fn fnProtoFlags(self: *const SemanticBuilder, fn_proto: full.FnProto) Symbol.Flags {
+fn fnProtoFlags(self: *const Builder, fn_proto: full.FnProto) Symbol.Flags {
     var flags: Symbol.Flags = .{ .s_fn = true };
     const tok = fn_proto.extern_export_inline_token orelse return flags;
     const ast = self.AST();
@@ -1387,7 +1360,7 @@ fn fnProtoFlags(self: *const SemanticBuilder, fn_proto: full.FnProto) Symbol.Fla
     return flags;
 }
 
-fn visitFnProto(self: *SemanticBuilder, _: NodeIndex, fn_proto: full.FnProto) !void {
+fn visitFnProto(self: *Builder, _: NodeIndex, fn_proto: full.FnProto) !void {
     const prev_symbol_flags = self._curr_symbol_flags;
     self._curr_symbol_flags.set(Symbol.Flags.s_container, false);
     defer self._curr_symbol_flags = prev_symbol_flags;
@@ -1415,7 +1388,7 @@ fn visitFnProto(self: *SemanticBuilder, _: NodeIndex, fn_proto: full.FnProto) !v
     }
 }
 
-fn visitFnProtoParams(self: *SemanticBuilder, fn_proto: full.FnProto) !void {
+fn visitFnProtoParams(self: *Builder, fn_proto: full.FnProto) !void {
     const ast = self.AST();
     var it = fn_proto.iterate(ast);
     const tags = ast.tokens.items(.tag);
@@ -1446,7 +1419,7 @@ fn visitFnProtoParams(self: *SemanticBuilder, fn_proto: full.FnProto) !void {
     }
 }
 
-fn visitFnDecl(self: *SemanticBuilder, node_id: NodeIndex) callconv(util.@"inline") !void {
+fn visitFnDecl(self: *Builder, node_id: NodeIndex) callconv(util.@"inline") !void {
     var buf: [1]NodeIndex = undefined;
     const ast = self.AST();
     const fn_data = ast.nodeData(node_id).node_and_node;
@@ -1520,7 +1493,7 @@ fn visitFnDecl(self: *SemanticBuilder, node_id: NodeIndex) callconv(util.@"inlin
 }
 
 /// Visit a function call. Does not visit calls to builtins
-fn visitCall(self: *SemanticBuilder, node_id: NodeIndex, call: full.Call) !void {
+fn visitCall(self: *Builder, node_id: NodeIndex, call: full.Call) !void {
     // TODO: record reference
     const prev = self._curr_reference_flags;
     // visit callee
@@ -1545,7 +1518,7 @@ fn visitCall(self: *SemanticBuilder, node_id: NodeIndex, call: full.Call) !void 
     if (self.cfg()) |c| try self.recordCfgCall(c, node_id, call.ast.fn_expr);
 }
 
-fn visitBuiltinCall(self: *SemanticBuilder, node: NodeIndex, comptime is_slice: bool) !void {
+fn visitBuiltinCall(self: *Builder, node: NodeIndex, comptime is_slice: bool) !void {
     const builtin = try self.assertToken(self.AST().nodeMainToken(node), .builtin);
     const builtin_name = self.tokenSlice(builtin);
     if (!is_slice and mem.eql(u8, builtin_name, "@import")) {
@@ -1571,7 +1544,7 @@ fn visitBuiltinCall(self: *SemanticBuilder, node: NodeIndex, comptime is_slice: 
 // ======================== SCOPE/SYMBOL MANAGEMENT ========================
 // =========================================================================
 
-fn enterRoot(self: *SemanticBuilder) !void {
+fn enterRoot(self: *Builder) !void {
     @branchHint(.cold);
 
     // initialize root scope
@@ -1590,7 +1563,7 @@ fn enterRoot(self: *SemanticBuilder) !void {
         .{ root_scope_id, Semantic.Scope.Id.root },
     );
 
-    // SemanticBuilder.init() allocates enough space for 8 scopes.
+    // `build` allocates enough space for 8 scopes.
     self._scope_stack.appendAssumeCapacity(root_scope_id);
     try self._unresolved_references.enter(self._gpa);
 
@@ -1616,7 +1589,7 @@ fn enterRoot(self: *SemanticBuilder) !void {
 /// Panic if we're not currently within the root scope and node.
 ///
 /// This function gets erased in Release* builds.
-inline fn assertRoot(self: *const SemanticBuilder) void {
+inline fn assertRoot(self: *const Builder) void {
     if (!util.IS_DEBUG) return;
 
     self.assertCtx(self._scope_stack.items.len == 1, "assertRoot: scope stack is not at root", .{});
@@ -1635,7 +1608,7 @@ inline fn assertRoot(self: *const SemanticBuilder) void {
 ///
 /// ## Example
 /// ```zig
-/// fn visitSomeNode(self: *SemanticBuilder, node_id: NodeIndex) !void {
+/// fn visitSomeNode(self: *Semantic.Builder, node_id: NodeIndex) !void {
 ///    const children = self.getNodeData(node_id);
 ///
 ///    const was_comptime = self.setScopeFlag("s_comptime", true);
@@ -1646,7 +1619,7 @@ inline fn assertRoot(self: *const SemanticBuilder) void {
 ///    try self.visit(children.lhs);
 /// }
 /// ```
-inline fn setScopeFlag(self: *SemanticBuilder, comptime flag: Scope.Flags.Flag, value: bool) bool {
+inline fn setScopeFlag(self: *Builder, comptime flag: Scope.Flags.Flag, value: bool) bool {
     const flag_name = @tagName(flag);
     const old_flag: bool = @field(self._curr_scope_flags, flag_name);
     @field(self._curr_scope_flags, flag_name) = value;
@@ -1655,7 +1628,7 @@ inline fn setScopeFlag(self: *SemanticBuilder, comptime flag: Scope.Flags.Flag, 
 
 /// Restore the builder's current scope flags to a checkpoint. Used in tandem
 /// with `resetScopeFlags`.
-inline fn restoreScopeFlag(self: *SemanticBuilder, comptime flag: Scope.Flags.Flag, prev_value: bool) void {
+inline fn restoreScopeFlag(self: *Builder, comptime flag: Scope.Flags.Flag, prev_value: bool) void {
     const flag_name = @tagName(flag);
     @field(self._curr_scope_flags, flag_name) = prev_value;
 }
@@ -1666,7 +1639,7 @@ const CreateScope = struct {
 };
 
 /// Enter a new scope, pushing it onto the stack.
-fn enterScope(self: *SemanticBuilder, opts: CreateScope) Allocator.Error!void {
+fn enterScope(self: *Builder, opts: CreateScope) Allocator.Error!void {
     const parent_id = self._scope_stack.getLastOrNull();
     const merged_flags = opts.flags.merge(self._curr_scope_flags);
     const node = opts.node orelse self.currentNode();
@@ -1684,7 +1657,7 @@ fn enterScope(self: *SemanticBuilder, opts: CreateScope) Allocator.Error!void {
 }
 
 /// Exit the current scope. It is a bug to pop the root scope.
-inline fn exitScope(self: *SemanticBuilder) void {
+inline fn exitScope(self: *Builder) void {
     self.assertCtx(self._scope_stack.items.len > 1, "Invariant violation: cannot pop the root scope", .{});
     if (self.cfg()) |c| c.exitScope(self._gpa);
     self.resolveReferencesInCurrentScope(.decls) catch @panic("OOM");
@@ -1694,17 +1667,17 @@ inline fn exitScope(self: *SemanticBuilder) void {
 /// Get the current scope.
 ///
 /// This should never panic because the root scope is never exited.
-inline fn currentScope(self: *const SemanticBuilder) Scope.Id {
+inline fn currentScope(self: *const Builder) Scope.Id {
     assert(self._scope_stack.items.len != 0);
     return self._scope_stack.getLast();
 }
 
-inline fn currentNode(self: *const SemanticBuilder) NodeIndex {
+inline fn currentNode(self: *const Builder) NodeIndex {
     self.assertCtx(self._node_stack.items.len > 0, "Invariant violation: root node is missing from the node stack", .{});
     return self._node_stack.getLast();
 }
 
-fn enterNode(self: *SemanticBuilder, node_id: NodeIndex) !void {
+fn enterNode(self: *Builder, node_id: NodeIndex) !void {
     if (IS_DEBUG) self._checkForNodeLoop(node_id);
     const curr_node = self.currentNode();
     const curr_scope = self.currentScope();
@@ -1714,7 +1687,7 @@ fn enterNode(self: *SemanticBuilder, node_id: NodeIndex) !void {
     try self._node_stack.append(self._gpa, node_id);
 }
 
-inline fn exitNode(self: *SemanticBuilder) void {
+inline fn exitNode(self: *Builder) void {
     self.assertCtx(self._node_stack.items.len > 0, "Invariant violation: Cannot pop the root node", .{});
     _ = self._node_stack.pop();
 }
@@ -1723,7 +1696,7 @@ inline fn exitNode(self: *SemanticBuilder) void {
 /// Panics if it finds one.
 ///
 /// Should only be run in debug builds.
-fn _checkForNodeLoop(self: *SemanticBuilder, node_id: NodeIndex) void {
+fn _checkForNodeLoop(self: *Builder, node_id: NodeIndex) void {
     comptime assert(IS_DEBUG);
     var is_loop = false;
     for (self._node_stack.items) |id| {
@@ -1735,12 +1708,12 @@ fn _checkForNodeLoop(self: *SemanticBuilder, node_id: NodeIndex) void {
     self.assertCtx(!is_loop, "Invariant violation: Node {d} is already on the stack", .{@backingInt(node_id)});
 }
 
-inline fn enterContainerSymbol(self: *SemanticBuilder, symbol_id: Symbol.Id) Allocator.Error!void {
+inline fn enterContainerSymbol(self: *Builder, symbol_id: Symbol.Id) Allocator.Error!void {
     try self._symbol_stack.append(self._gpa, symbol_id);
 }
 
 /// Pop the most recent container symbol from the stack. Panics if the symbol stack is empty.
-inline fn exitContainerSymbol(self: *SemanticBuilder) void {
+inline fn exitContainerSymbol(self: *Builder) void {
     _ = self._symbol_stack.pop().?;
 }
 
@@ -1748,13 +1721,13 @@ inline fn exitContainerSymbol(self: *SemanticBuilder) void {
 ///
 /// `null` returns happen, for example, in the root scope. or within root
 /// functions.
-inline fn currentContainerSymbol(self: *const SemanticBuilder) ?Symbol.Id {
+inline fn currentContainerSymbol(self: *const Builder) ?Symbol.Id {
     return self._symbol_stack.getLastOrNull();
 }
 
 /// Unconditionally get the most recent container symbol. Panics if no
 /// symbol has been entered.
-inline fn currentContainerSymbolUnwrap(self: *const SemanticBuilder) Symbol.Id {
+inline fn currentContainerSymbolUnwrap(self: *const Builder) Symbol.Id {
     self.assertCtx(
         self._symbol_stack.items.len > 0,
         "Invariant violation: no container symbol on the stack. Root symbol should always be present.",
@@ -1763,7 +1736,7 @@ inline fn currentContainerSymbolUnwrap(self: *const SemanticBuilder) Symbol.Id {
     return self._symbol_stack.getLast();
 }
 
-inline fn currentContainerSymbolFlags(self: *SemanticBuilder) *Symbol.Flags {
+inline fn currentContainerSymbolFlags(self: *Builder) *Symbol.Flags {
     return &self.symbols.symbols.items(.flags)[self.currentContainerSymbolUnwrap().int()];
 }
 
@@ -1787,7 +1760,7 @@ const DeclareSymbol = struct {
 /// Create and bind a symbol to the current scope and container (parent) symbol.
 ///
 /// Panics if the parent is a member symbol.
-fn bindSymbol(self: *SemanticBuilder, opts: DeclareSymbol) Allocator.Error!Symbol.Id {
+fn bindSymbol(self: *Builder, opts: DeclareSymbol) Allocator.Error!Symbol.Id {
     const symbol_id = try self.declareSymbol(opts);
     if (self.currentContainerSymbol()) |container_id| {
         assert(!self.symbolTable().symbols.items(.flags)[container_id.int()].s_member);
@@ -1804,7 +1777,7 @@ fn bindSymbol(self: *SemanticBuilder, opts: DeclareSymbol) Allocator.Error!Symbo
 /// Declare a new symbol in the current scope/AST node and record it as a member to
 /// the most recent container symbol.
 fn declareMemberSymbol(
-    self: *SemanticBuilder,
+    self: *Builder,
     opts: DeclareSymbol,
 ) Allocator.Error!void {
     var options = opts;
@@ -1819,7 +1792,7 @@ fn declareMemberSymbol(
 /// Declare a symbol in the current scope. Symbols created this way are not
 /// associated with a container symbol's members or exports.
 fn declareSymbol(
-    self: *SemanticBuilder,
+    self: *Builder,
     opts: DeclareSymbol,
 ) callconv(util.@"inline") Allocator.Error!Symbol.Id {
     const scope = opts.scope_id orelse self.currentScope();
@@ -1843,7 +1816,7 @@ fn declareSymbol(
 
 // =========================== Subsection: References ==========================
 
-inline fn takeReferenceFlags(self: *SemanticBuilder) Reference.Flags {
+inline fn takeReferenceFlags(self: *Builder) Reference.Flags {
     const flags = self._curr_reference_flags;
     self._curr_reference_flags = .{};
     return flags;
@@ -1864,7 +1837,7 @@ const CreateReference = struct {
     flags: Reference.Flags = .{},
 };
 
-fn recordReference(self: *SemanticBuilder, opts: CreateReference) SemanticError!Reference.Id {
+fn recordReference(self: *Builder, opts: CreateReference) SemanticError!Reference.Id {
     const ast = self.AST();
     const node = opts.node orelse self.currentNode();
     const scope = opts.scope orelse self.currentScope();
@@ -1897,7 +1870,7 @@ fn recordReference(self: *SemanticBuilder, opts: CreateReference) SemanticError!
 }
 
 fn resolveReferencesInCurrentScope(
-    self: *SemanticBuilder,
+    self: *Builder,
     query: Scope.Tree.BindingQuery,
 ) Allocator.Error!void {
     var stacka_buf: [64]u8 = undefined;
@@ -1984,17 +1957,20 @@ fn resolveReferencesInCurrentScope(
 // ================================ MODULES ================================
 // =========================================================================
 
-fn recordImport(self: *SemanticBuilder, node: NodeIndex) Allocator.Error!void {
+fn recordImport(self: *Builder, node: NodeIndex) Allocator.Error!void {
     const ast = self.AST();
 
     const specifier_opt: Node.OptionalIndex = ast.nodeData(node).opt_node_and_opt_node[0];
     const specifier_node: NodeIndex = specifier_opt.unwrap() orelse return;
     if (ast.nodeTag(specifier_node) != .string_literal) {
         @branchHint(.cold);
-        var e = Error.newStatic("@import specifiers must be string literals.");
-        const loc: Token.Loc = self.parse.tokens.items(.loc)[ast.nodeMainToken(specifier_node)];
-        try e.labels.append(self._gpa, LabeledSpan.from(loc));
-        try self._errors.append(self._gpa, e);
+        if (self._errors) |errors| {
+            var e = Error.newStatic("@import specifiers must be string literals.");
+            errdefer e.deinit(self._gpa);
+            const loc: Token.Loc = self.parse.tokens.items(.loc)[ast.nodeMainToken(specifier_node)];
+            try e.labels.append(self._gpa, LabeledSpan.from(loc));
+            try errors.append(self._gpa, e);
+        }
         return;
     }
 
@@ -2017,31 +1993,31 @@ fn recordImport(self: *SemanticBuilder, node: NodeIndex) Allocator.Error!void {
 
 /// Shorthand for getting the AST. Must be caps to avoid shadowing local
 /// `ast` declarations.
-inline fn AST(self: *const SemanticBuilder) *const Ast {
+inline fn AST(self: *const Builder) *const Ast {
     return &self.parse.ast;
 }
 
 /// Shorthand for getting the symbol table.
-inline fn symbolTable(self: *SemanticBuilder) *Symbol.Table {
+inline fn symbolTable(self: *Builder) *Symbol.Table {
     return &self.symbols;
 }
 
 /// Shorthand for getting the scope tree.
-inline fn scopeTree(self: *SemanticBuilder) *Scope.Tree {
+inline fn scopeTree(self: *Builder) *Scope.Tree {
     return &self.scopes;
 }
 
-inline fn links(self: *SemanticBuilder) *NodeLinks {
+inline fn links(self: *Builder) *NodeLinks {
     return &self.node_links;
 }
 
-inline fn cfg(self: *SemanticBuilder) ?*Cfg.Builder {
+inline fn cfg(self: *Builder) ?*Cfg.Builder {
     return if (self._cfg) |*c| c else null;
 }
 
 /// Find the label frame a `break`/`continue` jumps out of. Labeled jumps
 /// resolve by name; unlabeled ones bind to the innermost active loop.
-fn resolveCfgLabel(self: *const SemanticBuilder, c: *const Cfg.Builder, label_token: ?TokenIndex) ?usize {
+fn resolveCfgLabel(self: *const Builder, c: *const Cfg.Builder, label_token: ?TokenIndex) ?usize {
     const tok = label_token orelse return c.innermostLoop();
     const name = self.tokenSlice(tok);
     var i = c.labels.items.len;
@@ -2055,7 +2031,7 @@ fn resolveCfgLabel(self: *const SemanticBuilder, c: *const Cfg.Builder, label_to
 
 /// Terminate the current block when `callee` resolves to a same-file
 /// `noreturn` function. Unresolved callees are deferred to `resolvePendingCalls`.
-fn recordCfgCall(self: *SemanticBuilder, c: *Cfg.Builder, node: NodeIndex, callee: NodeIndex) Allocator.Error!void {
+fn recordCfgCall(self: *Builder, c: *Cfg.Builder, node: NodeIndex, callee: NodeIndex) Allocator.Error!void {
     const ast = self.AST();
     if (ast.nodeTag(callee) != .identifier) return;
     const token = ast.nodeMainToken(callee);
@@ -2076,7 +2052,7 @@ fn recordCfgCall(self: *SemanticBuilder, c: *Cfg.Builder, node: NodeIndex, calle
 
 /// Calls lowered before their callee was bound. Container decls are order
 /// independent, so re-resolve them after the walk.
-fn resolvePendingCalls(self: *SemanticBuilder, c: *Cfg.Builder) Allocator.Error!void {
+fn resolvePendingCalls(self: *Builder, c: *Cfg.Builder) Allocator.Error!void {
     for (c.pending_calls.items) |pc| {
         const name = self.tokenSlice(pc.token);
         const symbol = self.scopes.resolveBinding(&self.symbols, pc.scope, name, .decls) orelse continue;
@@ -2092,7 +2068,7 @@ fn resolvePendingCalls(self: *SemanticBuilder, c: *Cfg.Builder) Allocator.Error!
 }
 
 /// Whether a symbol is a function whose return type is syntactically `noreturn`.
-fn isNoreturnFn(self: *SemanticBuilder, symbol_id: Symbol.Id) bool {
+fn isNoreturnFn(self: *Builder, symbol_id: Symbol.Id) bool {
     const symbols = self.symbolTable().symbols;
     if (!symbols.items(.flags)[symbol_id.int()].s_fn) return false;
     const decl = symbols.items(.decl)[symbol_id.int()];
@@ -2105,11 +2081,11 @@ fn isNoreturnFn(self: *SemanticBuilder, symbol_id: Symbol.Id) bool {
     return mem.eql(u8, ast.getNodeSource(return_type), "noreturn");
 }
 
-fn tokenSlice(self: *const SemanticBuilder, token: TokenIndex) []const u8 {
+fn tokenSlice(self: *const Builder, token: TokenIndex) []const u8 {
     return self.parse.tokenSlice(token);
 }
 
-inline fn getNodeData(self: *const SemanticBuilder, node_id: NodeIndex) Node.Data {
+inline fn getNodeData(self: *const Builder, node_id: NodeIndex) Node.Data {
     return self.AST().nodeData(node_id);
 }
 
@@ -2118,7 +2094,7 @@ inline fn getNodeData(self: *const SemanticBuilder, node_id: NodeIndex) Node.Dat
 /// ## Panics
 /// - If attempting to access the root node (which acts as null).
 /// - If `node_id` is out of bounds.
-inline fn getNode(self: *const SemanticBuilder, node_id: NodeIndex) Node {
+inline fn getNode(self: *const Builder, node_id: NodeIndex) Node {
     if (node_id == .root) @panic("attempted to access null node");
     assert(@backingInt(node_id) < self.AST().nodes.len);
 
@@ -2129,7 +2105,7 @@ inline fn getNode(self: *const SemanticBuilder, node_id: NodeIndex) Node {
 ///
 /// ## Panics
 /// - If `node_id` is out of bounds.
-inline fn maybeGetNode(self: *const SemanticBuilder, node_id: NodeIndex) ?Node {
+inline fn maybeGetNode(self: *const Builder, node_id: NodeIndex) ?Node {
     {
         if (node_id == .root) return null;
         const len = self.AST().nodes.len;
@@ -2144,7 +2120,7 @@ inline fn maybeGetNode(self: *const SemanticBuilder, node_id: NodeIndex) ?Node {
 }
 
 /// Returns `token` if it has the expected tag, or `null` if it doesn't.
-inline fn expectToken(self: *const SemanticBuilder, token: TokenIndex, comptime tag: Token.Tag) ?TokenIndex {
+inline fn expectToken(self: *const Builder, token: TokenIndex, comptime tag: Token.Tag) ?TokenIndex {
     return if (self.AST().tokens.items(.tag)[token] == tag) token else null;
 }
 
@@ -2152,7 +2128,7 @@ inline fn expectToken(self: *const SemanticBuilder, token: TokenIndex, comptime 
 ///
 /// Token tag checks are treated like other runtime safety checks and are
 /// disabled by `ReleaseFast`.
-inline fn assertToken(self: *const SemanticBuilder, token: TokenIndex, comptime tag: Token.Tag) SemanticError!TokenIndex {
+inline fn assertToken(self: *const Builder, token: TokenIndex, comptime tag: Token.Tag) SemanticError!TokenIndex {
     if (comptime !util.RUNTIME_SAFETY) return token;
     return self.expectToken(token, tag) orelse switch (tag) {
         .identifier => SemanticError.MissingIdentifier,
@@ -2164,17 +2140,22 @@ inline fn assertToken(self: *const SemanticBuilder, token: TokenIndex, comptime 
 // =========================== ERROR MANAGEMENT ============================
 // =========================================================================
 
-fn addAstError(self: *SemanticBuilder, ast: *const Ast, ast_err: Ast.Error) Allocator.Error!void {
+fn addAstError(
+    gpa: Allocator,
+    source: *const Source,
+    ast: *const Ast,
+    ast_err: Ast.Error,
+) Allocator.Error!Error {
     @branchHint(.cold);
     const message: []u8 = blk: {
-        var allocating = std.Io.Writer.Allocating.init(self._gpa);
+        var allocating = std.Io.Writer.Allocating.init(gpa);
         defer allocating.deinit();
         ast.renderError(ast_err, &allocating.writer) catch break :blk &.{};
         break :blk allocating.toOwnedSlice() catch break :blk &.{};
     };
 
-    var err = Error.new(message, self._gpa);
-    errdefer err.deinit(self._gpa);
+    var err = Error.new(message, gpa);
+    errdefer err.deinit(gpa);
 
     // label where in the source the error occurred
     // TODO: render `ast_err.extra.expected_tag`
@@ -2182,15 +2163,15 @@ fn addAstError(self: *SemanticBuilder, ast: *const Ast, ast_err: Ast.Error) Allo
         const byte_offset: Ast.ByteOffset = ast.tokens.items(.start)[ast_err.token];
         const loc = ast.tokenLocation(byte_offset, ast_err.token);
         const span = LabeledSpan.from(loc);
-        try err.labels.ensureTotalCapacityPrecise(self._gpa, 1);
+        try err.labels.ensureTotalCapacityPrecise(gpa, 1);
         err.labels.appendAssumeCapacity(span);
     }
 
     err.code = "syntax error";
-    if (self._source_code) |src| err.source = src.clone();
-    if (self._source_path) |path| err.source_name = try self._gpa.dupe(u8, path);
+    err.source = source.contents.clone();
+    if (source.pathname) |path| err.source_name = try gpa.dupe(u8, path);
 
-    try self._errors.append(self._gpa, err);
+    return err;
 }
 
 // =========================================================================
@@ -2200,7 +2181,7 @@ fn addAstError(self: *SemanticBuilder, ast: *const Ast, ast_err: Ast.Error) Allo
 const print = std.debug.print;
 
 /// Assert a condition, and print current stack debug info if it fails.
-inline fn assertCtx(self: *const SemanticBuilder, condition: bool, comptime fmt: []const u8, args: anytype) void {
+inline fn assertCtx(self: *const Builder, condition: bool, comptime fmt: []const u8, args: anytype) void {
     if (IS_DEBUG) {
         if (!condition) {
             print("Assertion failed: ", .{});
@@ -2220,7 +2201,7 @@ inline fn assertCtx(self: *const SemanticBuilder, condition: bool, comptime fmt:
     }
 }
 
-fn debugNodeStack(self: *const SemanticBuilder) void {
+fn debugNodeStack(self: *const Builder) void {
     @branchHint(.cold);
     const ast = self.AST();
 
@@ -2249,7 +2230,7 @@ fn debugNodeStack(self: *const SemanticBuilder) void {
     }
 }
 
-fn printSymbolStack(self: *const SemanticBuilder) void {
+fn printSymbolStack(self: *const Builder) void {
     @branchHint(.cold);
     const symbols = &self.symbols;
     const names: [][]const u8 = symbols.symbols.items(.name);
@@ -2262,7 +2243,7 @@ fn printSymbolStack(self: *const SemanticBuilder) void {
     }
 }
 
-fn printScopeStack(self: *const SemanticBuilder) void {
+fn printScopeStack(self: *const Builder) void {
     @branchHint(.cold);
     const scopes = &self.scopes;
 
@@ -2302,14 +2283,16 @@ const TokenIndex = _ast.TokenIndex;
 const MaybeTokenId = _ast.MaybeTokenId;
 
 const Error = @import("../Error.zig");
-const _source = @import("../source.zig");
 const _span = @import("../span.zig");
 const LabeledSpan = _span.LabeledSpan;
+
+const Source = @import("../source.zig").Source;
 
 const util = @import("util");
 const IS_DEBUG = util.IS_DEBUG;
 
 const t = std.testing;
+const test_util = @import("test/util.zig");
 test {
     t.refAllDecls(@import("test/modules_test.zig"));
     t.refAllDecls(@import("test/scope_flags_test.zig"));
@@ -2320,18 +2303,13 @@ test {
     t.refAllDecls(@import("test/assign_destructure_test.zig"));
 }
 test "Struct/enum fields are bound bound to the struct/enums's member table" {
-    const alloc = std.testing.allocator;
     const programs = [_][:0]const u8{
         "const Foo = struct { bar: u32 };",
         "const Foo = enum { bar };",
     };
     for (programs) |program| {
-        var builder = SemanticBuilder.init(alloc);
-        defer builder.deinit();
-        var result = try builder.build(program);
-        defer result.deinit();
-        try std.testing.expect(!result.hasErrors());
-        var semantic = result.value;
+        var semantic = try test_util.build(program);
+        defer semantic.deinit();
 
         // Find Foo and bar symbols
         var foo: ?*const Semantic.Symbol = null;
@@ -2360,20 +2338,53 @@ test "Struct/enum fields are bound bound to the struct/enums's member table" {
     }
 }
 
+test "Semantic outlives the Source it was built from" {
+    var source = try Source.fromString(t.allocator, try t.allocator.dupeSentinel(u8, "const x = 1;", 0), null);
+    var semantic = blk: {
+        defer source.deinit();
+        break :blk try Builder.build(t.allocator, &source, .{});
+    };
+    defer semantic.deinit();
+
+    try t.expectEqualStrings("const x = 1;", semantic.source());
+}
+
+// TODO: cover nested scopes and `cfg = true` once their exit functions stop
+// panicking on OOM.
+test "build cleans up after allocation failures" {
+    const S = struct {
+        fn run(gpa: Allocator, source: *const Source) !void {
+            var errors: std.ArrayList(Error) = .empty;
+            defer Error.deinitList(&errors, gpa);
+            var semantic = try build(gpa, source, .{ .errors = &errors });
+            semantic.deinit();
+        }
+    };
+
+    for ([_][:0]const u8{
+        "const std = @import(\"std\");\nconst x = y;\nconst z = x + std.math.pi;",
+        "const x = 1;\nconst y = @import(x);", // analysis error
+        "const x = ;", // parse error
+    }) |src| {
+        var source = try Source.fromString(
+            t.allocator,
+            try t.allocator.dupeSentinel(u8, src, 0),
+            try t.allocator.dupe(u8, "test.zig"),
+        );
+        defer source.deinit();
+        try t.checkAllAllocationFailures(t.allocator, S.run, .{&source});
+    }
+}
+
 test "comptime blocks" {
-    const alloc = std.testing.allocator;
     const src =
         \\const x = blk: {
         \\  const y = 1;
         \\  break :blk y + 1;
         \\};
     ;
-    var builder = SemanticBuilder.init(alloc);
-    defer builder.deinit();
-    var result = try builder.build(src);
-    defer result.deinit();
-    try std.testing.expect(!result.hasErrors());
-    var semantic = result.value;
+    var semantic = try test_util.build(src);
+    defer semantic.deinit();
 
     const scopes = &semantic.scopes.scopes;
     try std.testing.expectEqual(2, scopes.len);
@@ -2384,7 +2395,6 @@ test "comptime blocks" {
 }
 
 test "catch flags apply to a while body instead of its continue expression" {
-    const alloc = std.testing.allocator;
     const src =
         \\fn bar() anyerror!u32 {
         \\    return 1;
@@ -2401,12 +2411,8 @@ test "catch flags apply to a while body instead of its continue expression" {
         \\}
     ;
 
-    var builder = SemanticBuilder.init(alloc);
-    defer builder.deinit();
-    var result = try builder.build(src);
-    defer result.deinit();
-    try std.testing.expect(!result.hasErrors());
-    var semantic = result.value;
+    var semantic = try test_util.build(src);
+    defer semantic.deinit();
 
     var body_scope_id: ?Semantic.Scope.Id = null;
     var symbols = semantic.symbols.iter();

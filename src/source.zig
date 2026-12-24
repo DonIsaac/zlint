@@ -6,11 +6,8 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const Arc = ptrs.Arc;
 
-pub const ArcStr = Arc([:0]u8);
-
 pub const Source = struct {
-    // contents: Arc([]const u8),
-    contents: ArcStr,
+    contents: Arc([:0]u8),
     pathname: ?[]const u8 = null,
     gpa: Allocator,
 
@@ -29,7 +26,7 @@ pub const Source = struct {
             error.ReadFailed => return reader.err orelse error.InputOutput,
         };
         return Source{
-            .contents = try ArcStr.init(gpa, contents),
+            .contents = try .init(gpa, contents),
             .pathname = pathname,
             .gpa = gpa,
         };
@@ -39,7 +36,7 @@ pub const Source = struct {
     ///
     /// Primarily used for testing.
     pub fn fromString(gpa: Allocator, contents: [:0]u8, pathname: ?[]const u8) Allocator.Error!Source {
-        const contents_arc = try ArcStr.init(gpa, contents);
+        const contents_arc: Arc([:0]u8) = try .init(gpa, contents);
         return Source{
             .contents = contents_arc,
             .pathname = pathname,

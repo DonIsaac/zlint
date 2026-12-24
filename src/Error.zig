@@ -55,6 +55,12 @@ pub fn deinit(self: *Error, alloc: std.mem.Allocator) void {
     self.* = undefined;
 }
 
+/// Deinit every error in `errors`, then the list itself.
+pub fn deinitList(errors: *std.ArrayList(Error), alloc: std.mem.Allocator) void {
+    for (errors.items) |*err| err.deinit(alloc);
+    errors.deinit(alloc);
+}
+
 /// Index of the label that locates this error: the first primary label,
 /// otherwise the earliest one in the source. Formatters and line disable
 /// directives must agree on this, or a directive above the reported line
