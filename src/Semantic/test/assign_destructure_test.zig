@@ -20,7 +20,7 @@ test "assign destructure: field access lvalues" {
 
     var semantic = try test_util.build(src);
     defer semantic.deinit();
-    try t.expectEqual(0, semantic.symbols.unresolved_references.items.len);
+    try t.expectEqual(0, semantic.symbols.unresolved_references.len);
 }
 
 // `getPtr(q).a` is a field access whose receiver is a call; receiver/args must be reads, not writes.
@@ -38,7 +38,7 @@ test "assign destructure: call + field access lvalues" {
     var semantic = try test_util.build(src);
     defer semantic.deinit();
     const symbols = semantic.symbols;
-    try t.expectEqual(0, symbols.unresolved_references.items.len);
+    try t.expectEqual(0, symbols.unresolved_references.len);
 
     try t.expect(symbols.getSymbolNamed("q") != null);
     const q_sym = symbols.getSymbolNamed("q").?;
@@ -69,7 +69,7 @@ test "assign destructure: array index operand is read, not write" {
     var semantic = try test_util.build(src);
     defer semantic.deinit();
     const symbols = semantic.symbols;
-    try t.expectEqual(0, symbols.unresolved_references.items.len);
+    try t.expectEqual(0, symbols.unresolved_references.len);
 
     try t.expect(symbols.getSymbolNamed("i") != null);
     const i_sym = symbols.getSymbolNamed("i").?;

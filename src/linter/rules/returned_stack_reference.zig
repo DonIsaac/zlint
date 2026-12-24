@@ -256,7 +256,7 @@ const StackReferenceVisitor = struct {
         std.debug.assert(node != .root);
         if (self.ast.nodeTag(node) != .identifier) return .no;
 
-        const symbols = sema.symbols.symbols.slice();
+        const symbols = sema.symbols.symbols;
         const scopes: []const Scope.Id = symbols.items(.scope);
         const tokens: []const util.NominalId(Ast.TokenIndex).Optional = symbols.items(.token);
 

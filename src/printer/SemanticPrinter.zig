@@ -94,14 +94,14 @@ pub fn printUnresolvedReferences(self: *SemanticPrinter) !void {
     const p = self.printer;
     const symbols = &self.semantic.symbols;
 
-    if (symbols.unresolved_references.items.len == 0) {
+    if (symbols.unresolved_references.len == 0) {
         try p.print("[],", .{});
         return;
     }
 
     try p.pushArray(true);
     defer p.pop();
-    for (symbols.unresolved_references.items) |ref_id| {
+    for (symbols.unresolved_references) |ref_id| {
         try self.printReference(ref_id);
         self.printer.pComma();
         try self.printer.pIndent();

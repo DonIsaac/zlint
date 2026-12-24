@@ -87,7 +87,7 @@ pub fn resolveBinding(
     name: []const u8,
     query: Scope.Tree.BindingQuery,
 ) ?Symbol.Id {
-    return self.scopes.resolveBinding(&self.symbols, scope_id, name, query);
+    return self.scopes.resolveBinding(&self.symbols.symbols, scope_id, name, query);
 }
 
 pub fn deinit(self: *Semantic) void {

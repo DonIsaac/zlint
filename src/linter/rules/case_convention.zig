@@ -152,7 +152,7 @@ fn getCase(name: []const u8) CaseType {
 }
 
 pub fn runOnSymbol(_: *const CaseConvention, symbol: Symbol.Id, ctx: *LinterContext) void {
-    const symbols = ctx.symbols().symbols.slice();
+    const symbols = ctx.symbols().symbols;
     const symbol_flags: []const Symbol.Flags = symbols.items(.flags);
 
     const flags = symbol_flags[symbol.int()];
