@@ -12,6 +12,8 @@ The fastest way to install ZLint is with our installation scripts for [Linux/mac
 curl -fsSL https://raw.githubusercontent.com/DonIsaac/zlint/refs/heads/main/tasks/install.sh | bash
 ```
 
+This installs `zlint` to `~/.local/bin` or `/usr/local/bin`, depending on your setup. To install it somewhere else, set `ZLINT_INSTALL_DIR`.
+
 ## Windows
 
 ```ps1

@@ -157,7 +157,42 @@ sha256_of() {
 # https://unix.stackexchange.com/questions/30091/fix-or-alternative-for-mktemp-in-os-x
 tmpdir=$(mktemp -d 2>/dev/null || mktemp -d -t 'zlint')
 trap 'rm -rf "$tmpdir"' EXIT
-install_dir=/usr/local/bin
+
+on_path() {
+    [[ ":$PATH:" = *":$1:"* || ":$PATH:" = *":$1/:"* ]]
+}
+
+# Creates directory $1 if it is missing. Fails if files cannot be added to it.
+ensure_writable_dir() {
+    mkdir -p "$1" 2>/dev/null && [[ -w $1 && -x $1 ]]
+}
+
+system_bin=/usr/local/bin
+user_bin=${HOME:+$HOME/.local/bin}
+
+can_use_system_bin() {
+    on_path "$system_bin" && ensure_writable_dir "$system_bin"
+}
+
+# Only set when we fall back to a directory that isn't on $PATH.
+needs_path_setup=false
+
+if [[ -n ${ZLINT_INSTALL_DIR:-} ]]; then
+    ensure_writable_dir "$ZLINT_INSTALL_DIR" || error "Cannot write to ZLINT_INSTALL_DIR (\"$ZLINT_INSTALL_DIR\")"
+    install_dir=$(CDPATH='' cd -- "$ZLINT_INSTALL_DIR" && pwd)
+elif [[ $EUID = 0 ]] && can_use_system_bin; then
+    # `sudo` may preserve $HOME; don't leave root-owned files in it.
+    install_dir=$system_bin
+elif [[ -n $user_bin ]] && on_path "$user_bin" && ensure_writable_dir "$user_bin"; then
+    install_dir=$user_bin
+elif can_use_system_bin; then
+    install_dir=$system_bin
+elif [[ -n $user_bin ]] && ensure_writable_dir "$user_bin"; then
+    install_dir=$user_bin
+    on_path "$user_bin" || needs_path_setup=true
+else
+    error "Cannot write to ${user_bin:-$system_bin}. Set ZLINT_INSTALL_DIR to a writable directory and try again."
+fi
 
 metadata=$(curl --fail --silent --show-error --location -H 'Accept: application/vnd.github+json' "$metadata_uri") ||
     error "Failed to fetch release metadata from \"$metadata_uri\""
@@ -175,12 +210,65 @@ if [[ $actual != "$expected" ]]; then
 fi
 chmod +x "$tmpdir/zlint"
 
-# Check if user can write to install directory
-if [[ ! -w $install_dir ]]; then
-    info "Saving zlint to $install_dir. You will be prompted for your password."
-    sudo mv "$tmpdir/zlint" "$install_dir"
-    success "zlint installed to $install_dir/zlint" 
-else 
-    mv "$tmpdir/zlint" "$install_dir"
-    success "zlint installed to $install_dir/zlint"
+# -f: never prompt, since stdin is this script when run with `curl | bash`
+mv -f "$tmpdir/zlint" "$install_dir/zlint"
+success "zlint installed to $install_dir/zlint"
+
+# Adds $user_bin to $PATH in the user's shell config.
+# Fails if the shell is unknown or its config can't be written to.
+add_user_bin_to_path() {
+    local config candidate
+    # shellcheck disable=SC2016 # expanded by the user's shell, not this one
+    local line='export PATH="$HOME/.local/bin:$PATH"'
+
+    case $(basename "${SHELL:-}") in
+    zsh)
+        config=${ZDOTDIR:-$HOME}/.zshrc
+        ;;
+    bash)
+        config=$HOME/.bashrc
+        if [[ $platform = Darwin* ]]; then
+            # macOS terminals open login shells, which only read the first of these that exists
+            config=$HOME/.bash_profile
+            for candidate in .bash_profile .bash_login .profile; do
+                if [[ -f $HOME/$candidate ]]; then
+                    config=$HOME/$candidate
+                    break
+                fi
+            done
+        fi
+        ;;
+    fish)
+        config=${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish
+        # shellcheck disable=SC2016
+        line='set -gx PATH "$HOME/.local/bin" $PATH'
+        ;;
+    *)
+        return 1
+        ;;
+    esac
+
+    if grep -qsxF "$line" "$config"; then
+        info "$config already adds $install_dir to \$PATH. Restart your shell to use zlint."
+        return
+    fi
+    mkdir -p "$(dirname "$config")" 2>/dev/null || return 1
+    { printf '\n# Added by the zlint installer\n%s\n' "$line" >>"$config"; } 2>/dev/null || return 1
+    info "Added $install_dir to \$PATH in $config. Restart your shell to use zlint."
+}
+
+if [[ $needs_path_setup = true && -n ${GITHUB_PATH:-} ]]; then
+    echo "$install_dir" >>"$GITHUB_PATH"
+elif [[ $needs_path_setup = true && ${ZLINT_NO_MODIFY_PATH:-0} != 1 ]] && add_user_bin_to_path; then
+    :
+elif ! on_path "$install_dir"; then
+    info_bold "$install_dir is not on your \$PATH. Add it to your shell's config to use zlint."
+fi
+
+existing=$(type -P zlint || true)
+if [[ -n $existing && ! $existing -ef $install_dir/zlint ]]; then
+    info_bold "Another copy of zlint at $existing may be used instead of this one."
+    if [[ $existing = "$system_bin/zlint" ]]; then
+        info "If it was installed by an older version of this script, remove it with: sudo rm $existing"
+    fi
 fi
