@@ -51,9 +51,6 @@ const _rule = @import("../rule.zig");
 const LinterContext = @import("../lint_context.zig");
 const Rule = _rule.Rule;
 
-const Semantic = @import("../../Semantic.zig");
-const Ast = Semantic.Ast;
-
 const Error = @import("../../Error.zig");
 
 const FilenameConvention = @This();
@@ -65,14 +62,12 @@ pub const meta: Rule.Meta = .{
 
 fn filenameConventionDiagnostic(
     ctx: *LinterContext,
-    filename: []const u8,
     comptime expected: []const u8,
     comptime container_kind: []const u8,
 ) Error {
-    var diagnostic = ctx.diagnosticf(
-        "File '{s}.zig' is " ++ container_kind ++ " and should use " ++ expected,
-        .{filename},
-        .{},
+    var diagnostic = ctx.diagnostic(
+        "This file is " ++ container_kind ++ " and should use " ++ expected,
+        .{ctx.spanT(0)},
     );
     diagnostic.help = .static("Rename the file to use " ++ expected ++ ".");
     return diagnostic;
@@ -83,28 +78,17 @@ pub fn runOnce(_: *const FilenameConvention, ctx: *LinterContext) void {
 
     const pathname = ctx.source.pathname orelse return;
     const stem = fileStem(pathname) orelse return;
-    if (hasRootFields(ctx.ast())) {
+    if (ctx.symbols().getMembers(.root).items.len != 0) {
         if (!isPascalCase(stem)) {
-            ctx.report(filenameConventionDiagnostic(ctx, stem, "PascalCase", "a source file struct"));
+            ctx.report(filenameConventionDiagnostic(ctx, "PascalCase", "a source file struct"));
         }
     } else if (!isSnakeCase(stem)) {
-        ctx.report(filenameConventionDiagnostic(ctx, stem, "snake_case", "a namespace-only file"));
+        ctx.report(filenameConventionDiagnostic(ctx, "snake_case", "a namespace-only file"));
     }
-}
-
-fn hasRootFields(ast: *const Ast) bool {
-    for (ast.rootDecls()) |decl| {
-        switch (ast.nodeTag(decl)) {
-            .container_field, .container_field_align, .container_field_init => return true,
-            else => {},
-        }
-    }
-    return false;
 }
 
 fn fileStem(pathname: []const u8) ?[]const u8 {
-    const separator = std.mem.lastIndexOfAny(u8, pathname, "/\\");
-    const basename = if (separator) |index| pathname[index + 1 ..] else pathname;
+    const basename = std.fs.path.basename(pathname);
     if (!std.mem.endsWith(u8, basename, ".zig")) return null;
     const stem = basename[0 .. basename.len - ".zig".len];
     return if (stem.len == 0) null else stem;

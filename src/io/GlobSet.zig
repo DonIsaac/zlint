@@ -300,6 +300,12 @@ test "negated pattern body treats additional leading bang literally" {
     try t.expect(set.matches("!other.zig"));
 }
 
+test "matchesAny globstar matches a dot-prefixed relative path" {
+    const set: GlobSet = .new(&[_]glob.Pattern{"**/test/**"});
+    try t.expect(set.matchesAny(&.{ "./test/foo/bar.zig", "bar.zig" }));
+    try t.expect(!set.matchesAny(&.{ "./tests/foo/bar.zig", "bar.zig" }));
+}
+
 test "matchesAny treats paths as alternatives to one file" {
     const set: GlobSet = .new(&[_]glob.Pattern{ "*_test.zig", "!src/foo_test.zig" });
 

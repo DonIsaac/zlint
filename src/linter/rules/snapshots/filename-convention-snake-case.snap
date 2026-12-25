@@ -1,12 +1,22 @@
-  𝙭 filename-convention: File 'foo.zig' is a source file struct and should use PascalCase
-
+  𝙭 filename-convention: This file is a source file struct and should use PascalCase
+   ╭─[foo.zig:1:1]
+ 1 │ bar: u32 = 1,
+   · ───
+   ╰────
   help: Rename the file to use PascalCase.
 
-  𝙭 filename-convention: File 'foo.zig' is a source file struct and should use PascalCase
-
+  𝙭 filename-convention: This file is a source file struct and should use PascalCase
+   ╭─[foo.zig:1:1]
+ 1 │ const Foo = @This();
+   · ─────
+ 2 │ bar: u32 = 1,
+   ╰────
   help: Rename the file to use PascalCase.
 
-  𝙭 filename-convention: File 'foo.zig' is a source file struct and should use PascalCase
-
+  𝙭 filename-convention: This file is a source file struct and should use PascalCase
+   ╭─[foo.zig:1:1]
+ 1 │ bar: u32 align(4),
+   · ───
+   ╰────
   help: Rename the file to use PascalCase.
 

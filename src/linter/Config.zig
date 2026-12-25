@@ -20,8 +20,9 @@ pub const Settings = struct {
 
     pub fn isTestFile(self: Settings, pathname: ?[]const u8) bool {
         const path = pathname orelse return false;
-        if (std.mem.lastIndexOfAny(u8, path, "/\\")) |separator| {
-            return self.test_file_patterns.matchesAny(&.{ path, path[separator + 1 ..] });
+        const basename = std.fs.path.basename(path);
+        if (basename.len != path.len) {
+            return self.test_file_patterns.matchesAny(&.{ path, basename });
         }
         return self.test_file_patterns.matches(path);
     }
