@@ -10,6 +10,9 @@ diagnostics: Diagnostic.List,
 /// Rules disabled by line directives. Owned by the caller.
 suppressions: *const Suppressions = &.empty,
 
+/// Whether this file matches `settings.test_file_patterns`.
+is_test: bool = false,
+
 /// The rule currently running. `null` until `updateForRule` is called.
 /// Stored by value so callers may pass pointers to loop captures or
 /// temporaries.
