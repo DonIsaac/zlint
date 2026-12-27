@@ -1,0 +1,71 @@
+---
+rule: '{"name":"pub-doc-comments","category":"pedantic","default":"off","fix":{"kind":"none","dangerous":false},"needs_cfg":false}'
+---
+
+# `pub-doc-comments`
+
+<RuleBanner category="pedantic" default="off" />
+
+## What This Rule Does
+
+Requires doc comments on public functions, containers, and optionally
+container fields.
+
+Public API documentation is part of a library's contract. This rule helps
+library authors ensure exported functions and types are documented before
+they are published.
+
+By default, `pub` functions and `pub` containers (`struct`, `union`,
+`enum`, and `opaque` declarations) must have a `///` doc comment. Container
+fields are not checked unless `members` is enabled. Enum members are never
+checked.
+
+```json
+{
+  "rules": {
+    "pub-doc-comments": ["warn", { "functions": true, "containers": true, "members": true }]
+  }
+}
+```
+
+## Examples
+
+Examples of **incorrect** code for this rule:
+
+```zig
+pub fn foo() u32 {
+  return 1;
+}
+
+pub const Foo = struct {
+  // Also incorrect when `members` is enabled.
+  bar: u32,
+};
+```
+
+Examples of **correct** code for this rule:
+
+```zig
+/// Returns one.
+pub fn foo() u32 {
+  return 1;
+}
+
+fn bar() u32 {
+  return 2;
+}
+
+/// An example container.
+pub const Foo = struct {
+  /// Only required when `members` is enabled.
+  bar: u32,
+};
+```
+
+## Configuration
+
+This rule accepts the following options:
+
+- functions: boolean
+- members: boolean
+- containers: boolean
