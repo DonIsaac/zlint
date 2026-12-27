@@ -1,6 +1,10 @@
 {
     "type": "object",
     "properties": {
+        "settings": {
+            "$ref": "#/definitions/linter.Config.Settings",
+            "description": "Shared settings used by lint rules."
+        },
         "rules": {
             "$ref": "#/definitions/linter.config.rules_config.RulesConfig"
         },
@@ -19,13 +23,6 @@
     },
     "$schema": "https://json-schema.org/draft-07/schema#",
     "definitions": {
-        "linter.rules.sort_imports.NewlinesBetween": {
-            "type": "string",
-            "enum": [
-                "ignore",
-                "always"
-            ]
-        },
         "linter.rules.allocator_first_param": {
             "type": "object",
             "title": "allocator-first-param config",
@@ -39,50 +36,9 @@
                 }
             }
         },
-        "linter.rules.avoid_as": {
-            "type": "object",
-            "title": "avoid-as config",
-            "properties": {}
-        },
-        "linter.rules.suppressed_errors": {
-            "type": "object",
-            "title": "suppressed-errors config",
-            "properties": {}
-        },
         "linter.rules.unused_decls": {
             "type": "object",
             "title": "unused-decls config",
-            "properties": {}
-        },
-        "linter.rules.useless_error_return": {
-            "type": "object",
-            "title": "useless-error-return config",
-            "properties": {}
-        },
-        "Error.Severity": {
-            "title": "Severity",
-            "description": "Set the error level of a rule. 'off' and 'allow' do the same thing.",
-            "oneOf": [
-                {
-                    "type": "integer",
-                    "minimum": 0,
-                    "maximum": 2
-                },
-                {
-                    "type": "string",
-                    "enum": [
-                        "off",
-                        "deny",
-                        "warn",
-                        "error",
-                        "allow"
-                    ]
-                }
-            ]
-        },
-        "linter.rules.explicit_error_unions": {
-            "type": "object",
-            "title": "explicit-error-unions config",
             "properties": {}
         },
         "linter.config.rules_config.RulesConfig": {
@@ -485,6 +441,28 @@
                         }
                     ]
                 },
+                "filename-convention": {
+                    "description": "## What This Rule Does\nEnforces Zig's file naming convention. Files whose root container has fields\nare source file structs, which are types and should use PascalCase. Files\nwithout root container fields are namespaces and should use snake_case.\n\nFiles matching `settings.test_file_patterns` in `zlint.json` are skipped.\nBy default, this is `*_test.zig`.\n\n## Examples\n\nExamples of **incorrect** code for this rule:\n```zig\n// src/foo.zig\nconst Foo = @This();\n\nbar: u32 = 1,\n```\n\n```zig\n// src/Bar.zig\npub fn bar() void {}\n```\n\nExamples of **correct** code for this rule:\n```zig\n// src/Foo.zig\nconst Foo = @This();\n\nbar: u32 = 1,\n```\n\n```zig\n// src/bar.zig\npub fn bar() void {}\n```\n\n```zig\n// src/Foo_test.zig\nconst std = @import(\"std\");\nconst Foo = @import(\"Foo.zig\");\n\ntest Foo {\n    var f: Foo = .{};\n    try std.testing.expectEqual(1, f.bar);\n}\n```",
+                    "default": "off",
+                    "markdownDescription": "## What This Rule Does\nEnforces Zig's file naming convention. Files whose root container has fields\nare source file structs, which are types and should use PascalCase. Files\nwithout root container fields are namespaces and should use snake_case.\n\nFiles matching `settings.test_file_patterns` in `zlint.json` are skipped.\nBy default, this is `*_test.zig`.\n\n## Examples\n\nExamples of **incorrect** code for this rule:\n```zig\n// src/foo.zig\nconst Foo = @This();\n\nbar: u32 = 1,\n```\n\n```zig\n// src/Bar.zig\npub fn bar() void {}\n```\n\nExamples of **correct** code for this rule:\n```zig\n// src/Foo.zig\nconst Foo = @This();\n\nbar: u32 = 1,\n```\n\n```zig\n// src/bar.zig\npub fn bar() void {}\n```\n\n```zig\n// src/Foo_test.zig\nconst std = @import(\"std\");\nconst Foo = @import(\"Foo.zig\");\n\ntest Foo {\n    var f: Foo = .{};\n    try std.testing.expectEqual(1, f.bar);\n}\n```",
+                    "oneOf": [
+                        {
+                            "$ref": "#/definitions/Error.Severity"
+                        },
+                        {
+                            "type": "array",
+                            "items": false,
+                            "prefixItems": [
+                                {
+                                    "$ref": "#/definitions/Error.Severity"
+                                },
+                                {
+                                    "$ref": "#/definitions/linter.rules.filename_convention"
+                                }
+                            ]
+                        }
+                    ]
+                },
                 "must-return-ref": {
                     "description": "## What This Rule Does\nDisallows returning copies of types that store a `capacity`.\n\nZig does not have move semantics. Returning a value by value copies it.\nReturning a copy of a struct's field that records how much memory it has\nallocated can easily lead to memory leaks.\n\n```zig\nconst std = @import(\"std\");\npub const Foo = struct {\n  list: std.array_list.Managed(u32),\n  pub fn getList(self: *Foo) std.array_list.Managed(u32) {\n      return self.list;\n  }\n};\n\npub fn main() !void {\n  var foo: Foo = .{\n    .list = try std.array_list.Managed(u32).init(std.heap.page_allocator)\n  };\n  defer foo.list.deinit();\n  var list = foo.getList();\n  try list.append(1); // leaked!\n}\n```\n\n## Examples\n\nExamples of **incorrect** code for this rule:\n```zig\nfn foo(self: *Foo) std.array_list.Managed(u32) {\n  return self.list;\n}\n```\n\nExamples of **correct** code for this rule:\n```zig\n// pass by reference\nfn foo(self: *Foo) *std.array_list.Managed(u32) {\n  return &self.list;\n}\n\n// new instances are fine\nfn foo() ArenaAllocator {\n  return std.mem.ArenaAllocator.init(std.heap.page_allocator);\n}\n```",
                     "default": "warn",
@@ -507,12 +485,6 @@
                         }
                     ]
                 }
-            }
-        },
-        "io.GlobSet": {
-            "type": "array",
-            "items": {
-                "type": "string"
             }
         },
         "linter.rules.duplicate_case": {
@@ -540,6 +512,97 @@
             "title": "empty-file config",
             "properties": {}
         },
+        "linter.rules.case_convention": {
+            "type": "object",
+            "title": "case-convention config",
+            "properties": {}
+        },
+        "linter.rules.must_return_ref": {
+            "type": "object",
+            "title": "must-return-ref config",
+            "properties": {}
+        },
+        "linter.rules.no_return_try": {
+            "type": "object",
+            "title": "no-return-try config",
+            "properties": {}
+        },
+        "linter.rules.no_unresolved": {
+            "type": "object",
+            "title": "no-unresolved config",
+            "properties": {}
+        },
+        "linter.rules.returned_stack_reference": {
+            "type": "object",
+            "title": "returned-stack-reference config",
+            "properties": {}
+        },
+        "linter.rules.sort_imports.NewlinesBetween": {
+            "type": "string",
+            "enum": [
+                "ignore",
+                "always"
+            ]
+        },
+        "linter.rules.filename_convention": {
+            "type": "object",
+            "title": "filename-convention config",
+            "properties": {}
+        },
+        "linter.rules.avoid_as": {
+            "type": "object",
+            "title": "avoid-as config",
+            "properties": {}
+        },
+        "linter.rules.suppressed_errors": {
+            "type": "object",
+            "title": "suppressed-errors config",
+            "properties": {}
+        },
+        "linter.rules.useless_error_return": {
+            "type": "object",
+            "title": "useless-error-return config",
+            "properties": {}
+        },
+        "io.GlobSet": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "Error.Severity": {
+            "title": "Severity",
+            "description": "Set the error level of a rule. 'off' and 'allow' do the same thing.",
+            "oneOf": [
+                {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2
+                },
+                {
+                    "type": "string",
+                    "enum": [
+                        "off",
+                        "deny",
+                        "warn",
+                        "error",
+                        "allow"
+                    ]
+                }
+            ]
+        },
+        "linter.Config.Settings": {
+            "type": "object",
+            "properties": {
+                "test_file_patterns": {
+                    "$ref": "#/definitions/io.GlobSet",
+                    "description": "Files whose names match these glob patterns are considered test files. Patterns may match either the file's path or its basename.",
+                    "default": [
+                        "*_test.zig"
+                    ]
+                }
+            }
+        },
         "linter.rules.sort_imports.SortBy": {
             "type": "string",
             "enum": [
@@ -559,16 +622,6 @@
                 }
             }
         },
-        "linter.rules.case_convention": {
-            "type": "object",
-            "title": "case-convention config",
-            "properties": {}
-        },
-        "linter.rules.must_return_ref": {
-            "type": "object",
-            "title": "must-return-ref config",
-            "properties": {}
-        },
         "linter.rules.no_catch_return": {
             "type": "object",
             "title": "no-catch-return config",
@@ -585,19 +638,9 @@
                 }
             }
         },
-        "linter.rules.no_return_try": {
+        "linter.rules.explicit_error_unions": {
             "type": "object",
-            "title": "no-return-try config",
-            "properties": {}
-        },
-        "linter.rules.no_unresolved": {
-            "type": "object",
-            "title": "no-unresolved config",
-            "properties": {}
-        },
-        "linter.rules.returned_stack_reference": {
-            "type": "object",
-            "title": "returned-stack-reference config",
+            "title": "explicit-error-unions config",
             "properties": {}
         },
         "linter.rules.unsafe_undefined": {

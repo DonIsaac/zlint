@@ -1,0 +1,61 @@
+---
+rule: '{"name":"filename-convention","category":"style","default":"off","fix":{"kind":"none","dangerous":false},"needs_cfg":false}'
+---
+
+# `filename-convention`
+
+<RuleBanner category="style" default="off" />
+
+## What This Rule Does
+
+Enforces Zig's file naming convention. Files whose root container has fields
+are source file structs, which are types and should use PascalCase. Files
+without root container fields are namespaces and should use snake_case.
+
+Files matching `settings.test_file_patterns` in `zlint.json` are skipped.
+By default, this is `*_test.zig`.
+
+## Examples
+
+Examples of **incorrect** code for this rule:
+
+```zig
+// src/foo.zig
+const Foo = @This();
+
+bar: u32 = 1,
+```
+
+```zig
+// src/Bar.zig
+pub fn bar() void {}
+```
+
+Examples of **correct** code for this rule:
+
+```zig
+// src/Foo.zig
+const Foo = @This();
+
+bar: u32 = 1,
+```
+
+```zig
+// src/bar.zig
+pub fn bar() void {}
+```
+
+```zig
+// src/Foo_test.zig
+const std = @import("std");
+const Foo = @import("Foo.zig");
+
+test Foo {
+    var f: Foo = .{};
+    try std.testing.expectEqual(1, f.bar);
+}
+```
+
+## Configuration
+
+This rule has no configuration.
