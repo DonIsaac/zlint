@@ -181,7 +181,14 @@ pub fn runOnSymbol(_: *const UselessErrorReturn, symbol: Symbol.Id, ctx: *Linter
         var stackfb: std.heap.BufferFirstAllocator = .init(&stackfb_buf, arena.allocator());
         const alloc = stackfb.allocator();
 
-        var walker = walk.Walker(Visitor, Visitor.VisitError).init(alloc, ctx.ast(), &visitor) catch @panic("OOM");
+        // only look at this function's body. Walking from the AST root would see
+        // every `try`/`error.X` in the rest of the file and suppress the diagnostic.
+        var walker = walk.Walker(Visitor, Visitor.VisitError).initAtNode(
+            alloc,
+            ctx.ast(),
+            &visitor,
+            body,
+        ) catch @panic("Failed to initialize walker");
         // walker.deinit() not needed b/c arena
         walker.walk() catch @panic("Walk failed");
 
@@ -466,6 +473,9 @@ test UselessErrorReturn {
         ,
         // functions explicitly returning empty error sets are allowed
         "fn foo() error{}!void { }",
+        // every function that can fail is fine, regardless of its neighbors
+        \\fn bar() !void { return error.Oops; }
+        \\fn foo() !void { try bar(); }
     };
 
     const fail = &[_][:0]const u8{
@@ -483,6 +493,13 @@ test UselessErrorReturn {
         \\  const e = bar();
         \\  return e;
         \\}
+        ,
+        // errors returned by other functions in the file do not make `foo` fallible
+        \\fn bar() !void { return error.Oops; }
+        \\fn foo() !void { return; }
+        ,
+        \\fn bar() !void { try baz(); }
+        \\fn foo() !void { return; }
     };
 
     _ = debug;
