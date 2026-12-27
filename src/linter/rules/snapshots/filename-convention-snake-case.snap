@@ -9,7 +9,6 @@
    ╭─[foo.zig:1:1]
  1 │ const Foo = @This();
    · ─────
- 2 │ bar: u32 = 1,
    ╰────
   help: Rename the file to use PascalCase.
 
