@@ -1,0 +1,40 @@
+  𝙭 deinit-convention: `self` should be a mutable pointer
+   ╭─[deinit-convention.zig:1:17]
+ 1 │ fn deinit(self: Foo) void { _ = self; }
+   ·                 ─┬─
+   ·                  ╰── destructors cannot invalidate `self` through this type
+   ╰────
+  help: Take a mutable pointer so the destructor can set it to `undefined`.
+
+  𝙭 deinit-convention: `self` should be a mutable pointer
+   ╭─[deinit-convention.zig:1:17]
+ 1 │ fn deinit(self: *const Foo) void { _ = self; }
+   ·                 ─────┬─────
+   ·                      ╰── destructors cannot invalidate `self` through this type
+   ╰────
+  help: Take a mutable pointer so the destructor can set it to `undefined`.
+
+  𝙭 deinit-convention: `self` should be a mutable pointer
+   ╭─[deinit-convention.zig:1:17]
+ 1 │ fn deinit(self: ?*Foo) void { _ = self; }
+   ·                 ──┬──
+   ·                   ╰── destructors cannot invalidate `self` through this type
+   ╰────
+  help: Take a mutable pointer so the destructor can set it to `undefined`.
+
+  𝙭 deinit-convention: `self` should be a mutable pointer
+   ╭─[deinit-convention.zig:1:17]
+ 1 │ fn deinit(self: []const Foo) void { _ = self; }
+   ·                 ─────┬─────
+   ·                      ╰── destructors cannot invalidate `self` through this type
+   ╰────
+  help: Take a mutable pointer so the destructor can set it to `undefined`.
+
+  𝙭 deinit-convention: Destructor does not invalidate `self`
+   ╭─[deinit-convention.zig:1:4]
+ 1 │ fn deinit(self: *Foo) void {}
+   ·    ───┬───
+   ·       ╰── `self` is still readable after this returns
+   ╰────
+  help: Set it to `undefined` at the end of the destructor to help catch use-after-free bugs.
+

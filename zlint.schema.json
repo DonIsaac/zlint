@@ -85,6 +85,25 @@
             "title": "explicit-error-unions config",
             "properties": {}
         },
+        "linter.rules.deinit_convention": {
+            "type": "object",
+            "title": "deinit-convention config",
+            "properties": {
+                "require_invalidation": {
+                    "type": "boolean",
+                    "default": false
+                },
+                "names": {
+                    "type": "array",
+                    "default": [
+                        "deinit"
+                    ],
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
         "linter.config.rules_config.RulesConfig": {
             "type": "object",
             "description": "Configure which rules are enabled and how.",
@@ -172,6 +191,28 @@
                                 },
                                 {
                                     "$ref": "#/definitions/linter.rules.useless_error_return"
+                                }
+                            ]
+                        }
+                    ]
+                },
+                "deinit-convention": {
+                    "description": "## What This Rule Does\n\nEnforces conventions for destructors: they should never fail, and they\nshould invalidate the value they destroy.\n\nDestructors usually run inside `defer`, where errors cannot be propagated\nwith `try`. Callers have no good way to recover from a failed cleanup.\n\nSetting `self.* = undefined` at the end of a destructor helps catch\nuse-after-free and double-free bugs. In safe builds, Zig overwrites\nundefined memory with `0xaa`, so using a destroyed value is much more likely\nto crash than to silently read stale data. Passing `self` to an allocator's\n`destroy` method also counts as invalidation.\n\nBy default, functions named `deinit` are considered destructors. Use `names`\nto choose different ones. The first parameter is treated as `self`,\nregardless of its name.\n\n### Requiring Invalidation\nDestructors that take `self` by value or by const pointer cannot invalidate\nit. These are ignored by default. Enable `require_invalidation` to report\nthem.\n\n```json\n{\n  \"rules\": {\n    \"deinit-convention\": [\"error\", { \"require_invalidation\": true }]\n  }\n}\n```\n\n## Examples\n\nExamples of **incorrect** code for this rule:\n```zig\nconst Foo = struct {\n  data: []u8,\n  // `self` is not invalidated\n  pub fn deinit(self: *Foo, allocator: std.mem.Allocator) void {\n    allocator.free(self.data);\n  }\n};\n\nconst Bar = struct {\n  file: File,\n  // destructors should not return errors\n  pub fn deinit(self: *Bar) !void {\n    try self.file.flush();\n    self.* = undefined;\n  }\n};\n```\n\nExamples of **correct** code for this rule:\n```zig\nconst Foo = struct {\n  data: []u8,\n  pub fn deinit(self: *Foo, allocator: std.mem.Allocator) void {\n    allocator.free(self.data);\n    self.* = undefined;\n  }\n};\n\nconst Bar = struct {\n  allocator: std.mem.Allocator,\n  pub fn deinit(self: *Bar) void {\n    self.allocator.destroy(self);\n  }\n};\n```",
+                    "default": "off",
+                    "markdownDescription": "## What This Rule Does\n\nEnforces conventions for destructors: they should never fail, and they\nshould invalidate the value they destroy.\n\nDestructors usually run inside `defer`, where errors cannot be propagated\nwith `try`. Callers have no good way to recover from a failed cleanup.\n\nSetting `self.* = undefined` at the end of a destructor helps catch\nuse-after-free and double-free bugs. In safe builds, Zig overwrites\nundefined memory with `0xaa`, so using a destroyed value is much more likely\nto crash than to silently read stale data. Passing `self` to an allocator's\n`destroy` method also counts as invalidation.\n\nBy default, functions named `deinit` are considered destructors. Use `names`\nto choose different ones. The first parameter is treated as `self`,\nregardless of its name.\n\n### Requiring Invalidation\nDestructors that take `self` by value or by const pointer cannot invalidate\nit. These are ignored by default. Enable `require_invalidation` to report\nthem.\n\n```json\n{\n  \"rules\": {\n    \"deinit-convention\": [\"error\", { \"require_invalidation\": true }]\n  }\n}\n```\n\n## Examples\n\nExamples of **incorrect** code for this rule:\n```zig\nconst Foo = struct {\n  data: []u8,\n  // `self` is not invalidated\n  pub fn deinit(self: *Foo, allocator: std.mem.Allocator) void {\n    allocator.free(self.data);\n  }\n};\n\nconst Bar = struct {\n  file: File,\n  // destructors should not return errors\n  pub fn deinit(self: *Bar) !void {\n    try self.file.flush();\n    self.* = undefined;\n  }\n};\n```\n\nExamples of **correct** code for this rule:\n```zig\nconst Foo = struct {\n  data: []u8,\n  pub fn deinit(self: *Foo, allocator: std.mem.Allocator) void {\n    allocator.free(self.data);\n    self.* = undefined;\n  }\n};\n\nconst Bar = struct {\n  allocator: std.mem.Allocator,\n  pub fn deinit(self: *Bar) void {\n    self.allocator.destroy(self);\n  }\n};\n```",
+                    "oneOf": [
+                        {
+                            "$ref": "#/definitions/Error.Severity"
+                        },
+                        {
+                            "type": "array",
+                            "items": false,
+                            "prefixItems": [
+                                {
+                                    "$ref": "#/definitions/Error.Severity"
+                                },
+                                {
+                                    "$ref": "#/definitions/linter.rules.deinit_convention"
                                 }
                             ]
                         }

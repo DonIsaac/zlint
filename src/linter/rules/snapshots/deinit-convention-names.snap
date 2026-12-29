@@ -1,0 +1,8 @@
+  𝙭 deinit-convention: Destructor does not invalidate `self`
+   ╭─[deinit-convention.zig:1:4]
+ 1 │ fn close(self: *Foo) void { _ = self; }
+   ·    ──┬──
+   ·      ╰── `self` is still readable after this returns
+   ╰────
+  help: Set it to `undefined` at the end of the destructor to help catch use-after-free bugs.
+

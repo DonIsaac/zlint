@@ -1,0 +1,88 @@
+---
+rule: '{"name":"deinit-convention","category":"suspicious","default":"off","fix":{"kind":"fix","dangerous":true},"needs_cfg":false}'
+---
+
+# `deinit-convention`
+
+<RuleBanner category="suspicious" default="off" fix={{ kind: 'fix', dangerous: true }} />
+
+## What This Rule Does
+
+Enforces conventions for destructors: they should never fail, and they
+should invalidate the value they destroy.
+
+Destructors usually run inside `defer`, where errors cannot be propagated
+with `try`. Callers have no good way to recover from a failed cleanup.
+
+Setting `self.* = undefined` at the end of a destructor helps catch
+use-after-free and double-free bugs. In safe builds, Zig overwrites
+undefined memory with `0xaa`, so using a destroyed value is much more likely
+to crash than to silently read stale data. Passing `self` to an allocator's
+`destroy` method also counts as invalidation.
+
+By default, functions named `deinit` are considered destructors. Use `names`
+to choose different ones. The first parameter is treated as `self`,
+regardless of its name.
+
+### Requiring Invalidation
+
+Destructors that take `self` by value or by const pointer cannot invalidate
+it. These are ignored by default. Enable `require_invalidation` to report
+them.
+
+```json
+{
+  "rules": {
+    "deinit-convention": ["error", { "require_invalidation": true }]
+  }
+}
+```
+
+## Examples
+
+Examples of **incorrect** code for this rule:
+
+```zig
+const Foo = struct {
+  data: []u8,
+  // `self` is not invalidated
+  pub fn deinit(self: *Foo, allocator: std.mem.Allocator) void {
+    allocator.free(self.data);
+  }
+};
+
+const Bar = struct {
+  file: File,
+  // destructors should not return errors
+  pub fn deinit(self: *Bar) !void {
+    try self.file.flush();
+    self.* = undefined;
+  }
+};
+```
+
+Examples of **correct** code for this rule:
+
+```zig
+const Foo = struct {
+  data: []u8,
+  pub fn deinit(self: *Foo, allocator: std.mem.Allocator) void {
+    allocator.free(self.data);
+    self.* = undefined;
+  }
+};
+
+const Bar = struct {
+  allocator: std.mem.Allocator,
+  pub fn deinit(self: *Bar) void {
+    self.allocator.destroy(self);
+  }
+};
+```
+
+## Configuration
+
+This rule accepts the following options:
+
+- require_invalidation: boolean
+- names: array
