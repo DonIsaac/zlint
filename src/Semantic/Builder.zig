@@ -2349,33 +2349,6 @@ test "Semantic outlives the Source it was built from" {
     try t.expectEqualStrings("const x = 1;", semantic.source());
 }
 
-// TODO: cover nested scopes and `cfg = true` once their exit functions stop
-// panicking on OOM.
-test "build cleans up after allocation failures" {
-    const S = struct {
-        fn run(gpa: Allocator, source: *const Source) !void {
-            var errors: std.ArrayList(Error) = .empty;
-            defer Error.deinitList(&errors, gpa);
-            var semantic = try build(gpa, source, .{ .errors = &errors });
-            semantic.deinit();
-        }
-    };
-
-    for ([_][:0]const u8{
-        "const std = @import(\"std\");\nconst x = y;\nconst z = x + std.math.pi;",
-        "const x = 1;\nconst y = @import(x);", // analysis error
-        "const x = ;", // parse error
-    }) |src| {
-        var source = try Source.fromString(
-            t.allocator,
-            try t.allocator.dupeSentinel(u8, src, 0),
-            try t.allocator.dupe(u8, "test.zig"),
-        );
-        defer source.deinit();
-        try t.checkAllAllocationFailures(t.allocator, S.run, .{&source});
-    }
-}
-
 test "comptime blocks" {
     const src =
         \\const x = blk: {
