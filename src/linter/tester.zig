@@ -291,38 +291,35 @@ fn lint(
     );
     defer source.deinit();
 
-    var builder = Semantic.Builder.init(self.alloc);
-    defer builder.deinit();
-    builder.withSource(&source);
-    builder.withCfg(self._enable_cfg);
+    var build_errors: std.ArrayList(Error) = .empty;
+    defer build_errors.deinit(self.alloc);
 
-    var semantic_result = builder.build(source.text()) catch |e| {
-        try errors.ensureUnusedCapacity(builder._errors.items.len);
-        for (builder._errors.items) |err| {
+    var semantic = Semantic.Builder.build(self.alloc, &source, .{
+        .cfg = self._enable_cfg,
+        .errors = &build_errors,
+    }) catch |e| {
+        try errors.ensureUnusedCapacity(build_errors.items.len);
+        for (build_errors.items) |err| {
             errors.appendAssumeCapacity(.{ .err = err });
         }
         return e;
     };
+    defer semantic.deinit();
 
-    // defer semantic_result.deinit();
-    if (semantic_result.hasErrors()) {
-        defer semantic_result.value.deinit();
-        defer semantic_result.errors.deinit(self.alloc);
+    if (build_errors.items.len > 0) {
         self.diagnostic.message = Cow.fmt(
             self.alloc,
             "Test case #{} had semantic or parse errors\n\nSource:\n{s}\n",
             .{ test_id, src },
         ) catch @panic("OOM");
 
-        try errors.ensureUnusedCapacity(builder._errors.items.len);
-        for (semantic_result.errors.items) |err| {
+        try errors.ensureUnusedCapacity(build_errors.items.len);
+        for (build_errors.items) |err| {
             errors.appendAssumeCapacity(.{ .err = err });
         }
 
         return error.AnalysisFailed;
     }
-    defer semantic_result.deinit();
-    const semantic = semantic_result.value;
 
     var diagnostics: ?Linter.Diagnostic.List = null;
     defer if (diagnostics) |list| {
@@ -395,6 +392,7 @@ const util = @import("util");
 const Allocator = std.mem.Allocator;
 
 const Linter = @import("linter.zig").Linter;
+const Error = @import("../Error.zig");
 const Rule = @import("rule.zig").Rule;
 const Fix = @import("fix.zig").Fix;
 const Fixer = @import("fix.zig").Fixer;

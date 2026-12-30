@@ -36,6 +36,11 @@ pub fn build(
     };
 }
 
+pub fn tokenSlice(self: *const Parse, token: Ast.TokenIndex) []const u8 {
+    const loc: tokenizer.Token.Loc = self.tokens.items(.loc)[token];
+    return self.ast.source[loc.start..loc.end];
+}
+
 pub fn deinit(self: *Parse, allocator: Allocator) void {
     self.ast.deinit(allocator);
     self.tokens.deinit(allocator);
