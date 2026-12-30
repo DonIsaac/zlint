@@ -58,23 +58,21 @@ fn run(alloc: Allocator) !void {
 
 fn runPass(alloc: Allocator, source: *const zlint.Source) anyerror!void {
     // run analysis
-    var builder = Semantic.Builder.init(alloc);
-    defer builder.deinit();
-    builder.withCfg(true);
-    var semantic_result = try builder.build(source.text());
-    defer semantic_result.deinit();
-    if (semantic_result.hasErrors()) {
-        return error.AnalysisFailed;
-    }
-    const semantic = semantic_result.value;
+    var errors: std.ArrayList(zlint.Error) = .empty;
+    defer zlint.Error.deinitList(&errors, alloc);
+    var semantic = try Semantic.Builder.build(alloc, source, .{
+        .cfg = true,
+        .errors = &errors,
+    });
+    defer semantic.deinit();
+    if (errors.items.len > 0) return error.AnalysisFailed;
 
     // open (and maybe create) source-local snapshot file
-    if (source.pathname == null) {
-        return Error.SourceMissingFilename;
-    }
-    const source_name = try alloc.allocSentinel(u8, source.pathname.?.len, 0);
+    const pathname = source.pathname orelse return Error.SourceMissingFilename;
+
+    const source_name = try alloc.allocSentinel(u8, pathname.len, 0);
     defer alloc.free(source_name);
-    _ = std.mem.replace(u8, source.pathname.?, std.fs.path.sep_str, "-", source_name);
+    _ = std.mem.replace(u8, pathname, std.fs.path.sep_str, "-", source_name);
     const io = test_runner.io();
     const snapshot = try TestFolders.openSnapshotFile(alloc, io, "snapshot-coverage/simple/pass", utils.cleanStrSlice(source_name));
     defer snapshot.close(io);
@@ -110,10 +108,10 @@ fn runPass(alloc: Allocator, source: *const zlint.Source) anyerror!void {
 fn runFail(alloc: Allocator, source: *const zlint.Source) anyerror!void {
 
     // open (and maybe create) source-local snapshot file
-    if (source.pathname == null) return Error.SourceMissingFilename;
-    const source_name = try alloc.allocSentinel(u8, source.pathname.?.len, 0);
+    const pathname = source.pathname orelse return Error.SourceMissingFilename;
+    const source_name = try alloc.allocSentinel(u8, pathname.len, 0);
     defer alloc.free(source_name);
-    _ = std.mem.replace(u8, source.pathname.?, std.fs.path.sep_str, "-", source_name);
+    _ = std.mem.replace(u8, pathname, std.fs.path.sep_str, "-", source_name);
 
     const io = test_runner.io();
     const snapshot = try TestFolders.openSnapshotFile(alloc, io, "snapshot-coverage/simple/fail", utils.cleanStrSlice(source_name));
@@ -129,22 +127,17 @@ fn runFail(alloc: Allocator, source: *const zlint.Source) anyerror!void {
     defer reporter.deinit();
 
     // run analysis
-    var builder = Semantic.Builder.init(alloc);
-    builder.withSource(source);
-    defer builder.deinit();
-
-    var semantic_result: Semantic.Builder.Result = builder.build(source.text()) catch {
-        try reporter.reportErrorSlice(alloc, builder._errors.items);
-        builder._errors.deinit(alloc);
+    var errors: std.ArrayList(zlint.Error) = .empty;
+    defer errors.deinit(alloc);
+    var sema = Semantic.Builder.build(alloc, source, .{ .errors = &errors }) catch {
+        try reporter.reportErrorSlice(alloc, errors.items);
         return;
     };
-    if (semantic_result.hasErrors()) {
-        try reporter.reportErrorSlice(alloc, semantic_result.errors.items);
-        builder._errors.deinit(alloc);
-        semantic_result.value.deinit();
+    defer sema.deinit();
+    if (errors.items.len > 0) {
+        try reporter.reportErrorSlice(alloc, errors.items);
         return;
     }
-    defer semantic_result.deinit();
     return FailError.ExpectedSemanticFailure;
 }
 

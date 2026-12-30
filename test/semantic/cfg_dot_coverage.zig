@@ -50,20 +50,22 @@ fn isCi(alloc: Allocator) bool {
 }
 
 fn testCfgDot(alloc: Allocator, source: *const Source) !void {
-    var builder = zlint.Semantic.Builder.init(alloc);
-    defer builder.deinit();
-    builder.withCfg(true);
-    var res = try builder.build(source.text());
-    defer res.deinit();
+    var errors: std.ArrayList(zlint.Error) = .empty;
+    defer zlint.Error.deinitList(&errors, alloc);
+    var sema = try zlint.Semantic.Builder.build(alloc, source, .{
+        .cfg = true,
+        .errors = &errors,
+    });
+    defer sema.deinit();
     // parse/analysis failures are the ecosystem suite's business, not ours
-    if (res.hasErrors()) return;
+    if (errors.items.len > 0) return;
 
     const name = source.pathname orelse "<unknown>";
     var rendered: Io.Writer.Allocating = .init(alloc);
     defer rendered.deinit();
-    try dot.render(alloc, &res.value, &rendered.writer, .{ .decls = true, .title = name });
+    try dot.render(alloc, &sema, &rendered.writer, .{ .decls = true, .title = name });
 
-    try verifyInvariants(&res.value.cfg);
+    try verifyInvariants(&sema.cfg);
     try validateDotSyntax(alloc, rendered.written(), name);
 }
 

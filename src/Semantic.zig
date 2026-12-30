@@ -24,6 +24,7 @@ cfg: Cfg,
 _gpa: Allocator,
 /// Used to allocate AST nodes
 _arena: ArenaAllocator,
+_source: Arc([:0]u8),
 
 pub inline fn source(self: *const Semantic) [:0]const u8 {
     return self.parse.ast.source;
@@ -98,10 +99,12 @@ pub fn deinit(self: *Semantic) void {
     self.symbols.deinit(self._gpa);
     self.scopes.deinit(self._gpa);
     self.modules.deinit(self._gpa);
+    self._source.deinit();
     self.* = undefined;
 }
 
 const std = @import("std");
+const Arc = @import("smart-pointers").Arc;
 const Allocator = std.mem.Allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;
 const Span = @import("span.zig").Span;
@@ -112,8 +115,7 @@ const _tokenizer = @import("Semantic/tokenizer.zig");
 const TokenIndex = _ast.TokenIndex;
 
 // re-exports
-const zig = std.zig;
-pub const Ast = zig.Ast;
+pub const Ast = _ast.Ast;
 pub const Builder = @import("Semantic/Builder.zig");
 pub const Cfg = @import("Semantic/Cfg.zig");
 pub const CommentList = _tokenizer.CommentList;
@@ -133,6 +135,7 @@ test {
 
 test Semantic {
     const Source = @import("source.zig").Source;
+    const Error = @import("Error.zig");
     const source_text = "pub fn add(a: u32, b: u32) u32 { return a + b; }";
     const allocator = std.testing.allocator;
 
@@ -145,22 +148,15 @@ test Semantic {
     );
     defer src.deinit();
 
-    // parse the source and analyze it. spits out a result with the final Semantic
-    // plus any Errors (diagnostics) that were encountered.
-    var builder = Semantic.Builder.init(allocator);
-    defer builder.deinit();
-    builder.withSource(&src);
-    var result = try builder.build(src.text());
-
-    // use .deinit() to free everything. if you plan on taking ownership of the Semantic,
-    // you want .deinitErrors()
-    defer result.deinitErrors();
-    var semantic = result.value;
+    // parse the source and analyze it
+    var errors: std.ArrayList(Error) = .empty;
+    defer Error.deinitList(&errors, allocator);
+    var semantic = try Semantic.Builder.build(allocator, &src, .{ .errors = &errors });
     defer semantic.deinit();
 
-    if (result.hasErrors()) {
-        try std.testing.expect(result.errors.items.len != 0);
+    if (errors.items.len > 0) {
         // do something with errors here
+        return error.TestFailed;
     }
 
     // time to use it

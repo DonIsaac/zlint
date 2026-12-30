@@ -402,13 +402,10 @@ const Edge = Cfg.Edge;
 const NodeIndex = std.zig.Ast.Node.Index;
 
 const t = std.testing;
+const test_util = @import("../test/util.zig");
 
 test render {
-    var builder: Semantic.Builder = .init(t.allocator);
-    defer builder.deinit();
-    builder.withCfg(true);
-
-    var result = try builder.build(
+    var semantic = try test_util.buildCfg(
         \\const x = blk: {
         \\    break :blk 1;
         \\};
@@ -418,12 +415,11 @@ test render {
         \\    while (a) {}
         \\}
     );
-    defer result.deinit();
-    try t.expect(!result.hasErrors());
+    defer semantic.deinit();
 
     var out: Writer.Allocating = .init(t.allocator);
     defer out.deinit();
-    try render(t.allocator, &result.value, &out.writer, .{ .title = "demo.zig" });
+    try render(t.allocator, &semantic, &out.writer, .{ .title = "demo.zig" });
     const src = out.written();
 
     try t.expect(std.mem.indexOf(u8, src, "digraph cfg {") != null);
@@ -453,7 +449,7 @@ test render {
     // ...and included on request, as is the legend on demand.
     var full: Writer.Allocating = .init(t.allocator);
     defer full.deinit();
-    try render(t.allocator, &result.value, &full.writer, .{ .decls = true, .legend = false });
+    try render(t.allocator, &semantic, &full.writer, .{ .decls = true, .legend = false });
     try t.expect(std.mem.indexOf(u8, full.written(), "decl x") != null);
     try t.expect(std.mem.indexOf(u8, full.written(), "break :blk 1") != null);
     try t.expect(std.mem.indexOf(u8, full.written(), "cluster_legend") == null);
