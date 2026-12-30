@@ -1,0 +1,149 @@
+  𝙭 deinit-convention: Destructors should never fail
+   ╭─[deinit-convention.zig:1:4]
+ 1 │ fn deinit() !void {}
+   ·    ───┬───
+   ·       ╰── 'deinit' is declared here
+   ·              ──┬──
+   ·                ╰── It returns an error union here
+   ╰────
+
+  𝙭 deinit-convention: Destructors should never fail
+   ╭─[deinit-convention.zig:1:4]
+ 1 │ fn deinit(self: *Foo) !void { self.* = undefined; }
+   ·    ───┬───
+   ·       ╰── 'deinit' is declared here
+   ·                        ──┬──
+   ·                          ╰── It returns an error union here
+   ╰────
+
+  𝙭 deinit-convention: Destructors should never fail
+   ╭─[deinit-convention.zig:1:4]
+ 1 │ fn deinit(self: *Foo) anyerror!void { self.* = undefined; }
+   ·    ───┬───
+   ·       ╰── 'deinit' is declared here
+   ·                       ──────┬──────
+   ·                             ╰── It returns an error union here
+   ╰────
+
+  𝙭 deinit-convention: Destructors should never fail
+   ╭─[deinit-convention.zig:1:4]
+ 1 │ fn deinit(self: *const Foo) error{Oops}!void { _ = self; }
+   ·    ───┬───
+   ·       ╰── 'deinit' is declared here
+   ·                             ────────┬────────
+   ·                                     ╰── It returns an error union here
+   ╰────
+
+  𝙭 deinit-convention: Destructors should never fail
+   ╭─[deinit-convention.zig:1:4]
+ 1 │ fn deinit(self: *Foo) !void { _ = self; }
+   ·    ───┬───
+   ·       ╰── 'deinit' is declared here
+   ·                        ──┬──
+   ·                          ╰── It returns an error union here
+   ╰────
+
+  𝙭 deinit-convention: Destructor does not invalidate `self`
+   ╭─[deinit-convention.zig:1:4]
+ 1 │ fn deinit(self: *Foo) !void { _ = self; }
+   ·    ───┬───
+   ·       ╰── `self` is still readable after this returns
+   ╰────
+  help: Set it to `undefined` at the end of the destructor to help catch use-after-free bugs.
+
+  𝙭 deinit-convention: Destructor does not invalidate `self`
+   ╭─[deinit-convention.zig:1:4]
+ 1 │ fn deinit(self: *Foo) void {}
+   ·    ───┬───
+   ·       ╰── `self` is still readable after this returns
+   ╰────
+  help: Set it to `undefined` at the end of the destructor to help catch use-after-free bugs.
+
+  𝙭 deinit-convention: Destructor does not invalidate `_`
+   ╭─[deinit-convention.zig:1:4]
+ 1 │ fn deinit(_: *Foo) void {}
+   ·    ───┬───
+   ·       ╰── `_` is still readable after this returns
+   ╰────
+  help: Set it to `undefined` at the end of the destructor to help catch use-after-free bugs.
+
+  𝙭 deinit-convention: Destructor does not invalidate `self`
+   ╭─[deinit-convention.zig:1:4]
+ 1 │ fn deinit(self: *Foo) void { self.a = undefined; }
+   ·    ───┬───
+   ·       ╰── `self` is still readable after this returns
+   ╰────
+  help: Set it to `undefined` at the end of the destructor to help catch use-after-free bugs.
+
+  𝙭 deinit-convention: Destructor does not invalidate `self`
+   ╭─[deinit-convention.zig:1:4]
+ 1 │ fn deinit(self: *Foo) void { self.a.* = undefined; }
+   ·    ───┬───
+   ·       ╰── `self` is still readable after this returns
+   ╰────
+  help: Set it to `undefined` at the end of the destructor to help catch use-after-free bugs.
+
+  𝙭 deinit-convention: Destructor does not invalidate `self`
+   ╭─[deinit-convention.zig:1:4]
+ 1 │ fn deinit(self: *Foo) void { self.* = .{}; }
+   ·    ───┬───
+   ·       ╰── `self` is still readable after this returns
+   ╰────
+  help: Set it to `undefined` at the end of the destructor to help catch use-after-free bugs.
+
+  𝙭 deinit-convention: Destructor does not invalidate `self`
+   ╭─[deinit-convention.zig:1:4]
+ 1 │ fn deinit(self: *Foo) void { const x = self.*; _ = x; }
+   ·    ───┬───
+   ·       ╰── `self` is still readable after this returns
+   ╰────
+  help: Set it to `undefined` at the end of the destructor to help catch use-after-free bugs.
+
+  𝙭 deinit-convention: Destructor does not invalidate `self`
+   ╭─[deinit-convention.zig:1:4]
+ 1 │ fn deinit(self: *Foo, other: *Foo) void { other.* = undefined; _ = self; }
+   ·    ───┬───
+   ·       ╰── `self` is still readable after this returns
+   ╰────
+  help: Set it to `undefined` at the end of the destructor to help catch use-after-free bugs.
+
+  𝙭 deinit-convention: Destructor does not invalidate `self`
+   ╭─[deinit-convention.zig:1:4]
+ 1 │ fn deinit(self: *Foo) void { self.allocator.destroy(self.a); }
+   ·    ───┬───
+   ·       ╰── `self` is still readable after this returns
+   ╰────
+  help: Set it to `undefined` at the end of the destructor to help catch use-after-free bugs.
+
+  𝙭 deinit-convention: Destructor does not invalidate `self`
+   ╭─[deinit-convention.zig:1:4]
+ 1 │ fn deinit(self: *Foo) void { self.destroy(); }
+   ·    ───┬───
+   ·       ╰── `self` is still readable after this returns
+   ╰────
+  help: Set it to `undefined` at the end of the destructor to help catch use-after-free bugs.
+
+  𝙭 deinit-convention: Destructor does not invalidate `self`
+   ╭─[deinit-convention.zig:1:47]
+ 1 │ const Foo = struct { const Self = @This(); fn deinit(self: *Self) void { _ = self; } };
+   ·                                               ───┬───
+   ·                                                  ╰── `self` is still readable after this returns
+   ╰────
+  help: Set it to `undefined` at the end of the destructor to help catch use-after-free bugs.
+
+  𝙭 deinit-convention: Destructor does not invalidate `self`
+   ╭─[deinit-convention.zig:1:23]
+ 1 │ const Self = *Foo; fn deinit(self: Self) void { _ = self; }
+   ·                       ───┬───
+   ·                          ╰── `self` is still readable after this returns
+   ╰────
+  help: Set it to `undefined` at the end of the destructor to help catch use-after-free bugs.
+
+  𝙭 deinit-convention: Destructor does not invalidate `self`
+   ╭─[deinit-convention.zig:1:4]
+ 1 │ fn deinit(self: [*c]Foo) void { _ = self; }
+   ·    ───┬───
+   ·       ╰── `self` is still readable after this returns
+   ╰────
+  help: Set it to `undefined` at the end of the destructor to help catch use-after-free bugs.
+

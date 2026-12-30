@@ -200,13 +200,14 @@ pub fn reportWithFix(
         .meta = if (self.curr_rule) |r| r.rule.meta.fix else Fix.Meta.disabled,
         .ctx = self,
     };
-    const fix: Fix = @call(.never_inline, fixer, .{ ctx, fix_builder }) catch |e| {
+    var fix: Fix = @call(.never_inline, fixer, .{ ctx, fix_builder }) catch |e| {
         std.debug.panic("Fixer for rule \"{s}\" failed: {s}", .{ rule_name, @errorName(e) });
     };
 
     if (self.fix.canApply(fix.meta)) {
         self._report(Diagnostic{ .err = diagnostic_, .fix = fix });
     } else {
+        fix.replacement.deinit(self.gpa);
         self._report(Diagnostic{ .err = diagnostic_ });
     }
 }

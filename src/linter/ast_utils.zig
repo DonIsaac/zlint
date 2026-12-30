@@ -55,6 +55,23 @@ pub fn getLeftmostIdentifier(ctx: *Context, id: Node.Index, comptime ignore_call
     }
 }
 
+/// Get the node inside any number of parentheses.
+///
+/// - `foo` -> `foo`
+/// - `(foo)` -> `foo`
+/// - `((*T))` -> `*T`
+pub fn getInnerNode(ctx: *const Context, node: Node.Index) Node.Index {
+    var curr = node;
+    const tags = ctx.ast().nodes.items(.tag);
+    while (true) {
+        switch (tags[@backingInt(curr)]) {
+            .grouped_expression => curr = ctx.ast().nodeData(curr).node_and_token[0],
+            else => return curr,
+        }
+    }
+    unreachable;
+}
+
 pub fn isInTest(ctx: *const Context, node: Node.Index) bool {
     const ast = ctx.ast();
     var parents = ctx.links().iterParentIds(node);
@@ -311,7 +328,7 @@ const TestContext = struct {
     }
 
     /// The value of the top-level `const target = ...;`.
-    fn target(self: *TestContext) !Node.Index {
+    fn target(self: *TestContext) error{NoTarget}!Node.Index {
         const ast = self.ctx.ast();
         for (ast.rootDecls()) |decl| {
             const var_decl = ast.fullVarDecl(decl) orelse continue;
@@ -322,6 +339,25 @@ const TestContext = struct {
         return error.NoTarget;
     }
 };
+
+test getInnerNode {
+    const cases = [_]struct { [:0]const u8, []const u8 }{
+        .{ "const target = u32;", "u32" },
+        .{ "const target = (u32);", "u32" },
+        .{ "const target = ((*u32));", "*u32" },
+        .{ "const target = *(u32);", "*(u32)" },
+    };
+
+    for (cases) |case| {
+        const src, const expected = case;
+        var tc: TestContext = undefined;
+        try tc.init(src);
+        defer tc.deinit();
+
+        const inner = getInnerNode(&tc.ctx, try tc.target());
+        try t.expectEqualStrings(expected, tc.ctx.ast().getNodeSource(inner));
+    }
+}
 
 test resolveDeclInit {
     const Case = struct { src: [:0]const u8, expected: ?[]const u8 };
