@@ -29,10 +29,10 @@ _node_stack: std.ArrayList(NodeIndex) = .empty,
 _unresolved_references: ReferenceStack = .empty,
 
 parse: Semantic.Parse,
-node_links: Semantic.NodeLinks,
-symbols: Semantic.Symbol.Table,
-scopes: Semantic.Scope.Tree.Draft,
-modules: Semantic.ModuleRecord,
+node_links: NodeLinks,
+symbols: Symbol.Table.Draft,
+scopes: Scope.Tree.Draft,
+modules: ModuleRecord,
 
 /// Present iff `Options.cfg` enabled control flow analysis. Lowers into
 /// `_cfg_draft`, which `build` finalizes into `Semantic.cfg`.
@@ -86,8 +86,8 @@ pub fn build(gpa: Allocator, source: *const Source, options: Options) SemanticEr
         ._errors = options.errors,
         .parse = parse,
         .node_links = .empty,
-        .symbols = .empty,
-        .scopes = .empty,
+        .symbols = .init,
+        .scopes = .init,
         .modules = .empty,
     };
     defer builder.deinit();
@@ -175,18 +175,24 @@ fn deinit(self: *Builder) void {
 
 fn finalize(builder: *Builder, source: *const Source) Allocator.Error!Semantic {
     const gpa = builder._gpa;
-    const cfg_: Cfg = if (builder._cfg) |*c| blk: {
+    var cfg_: Cfg = if (builder._cfg) |*c| blk: {
         try builder.resolvePendingCalls(c);
         const finalized = try builder._cfg_draft.finalize(gpa);
         c.deinit(gpa);
         builder._cfg = null;
         break :blk finalized;
     } else .empty;
+    errdefer cfg_.deinit(gpa);
+
+    var symbols = try builder.symbols.finalize(gpa);
+    errdefer symbols.deinit(gpa);
+    var scopes = try builder.scopes.finalize(gpa);
+    errdefer scopes.deinit(gpa);
 
     const semantic: Semantic = Semantic{
         .parse = builder.parse,
-        .symbols = builder.symbols,
-        .scopes = try builder.scopes.finalize(gpa),
+        .symbols = symbols,
+        .scopes = scopes,
         .modules = builder.modules,
         .node_links = builder.node_links,
         .cfg = cfg_,
@@ -1763,11 +1769,11 @@ const DeclareSymbol = struct {
 fn bindSymbol(self: *Builder, opts: DeclareSymbol) Allocator.Error!Symbol.Id {
     const symbol_id = try self.declareSymbol(opts);
     if (self.currentContainerSymbol()) |container_id| {
-        assert(!self.symbolTable().symbols.items(.flags)[container_id.int()].s_member);
+        assert(!self.symbols.symbols.items(.flags)[container_id.int()].s_member);
         if (opts.flags.s_member) {
-            try self.symbolTable().addMember(self._gpa, symbol_id, container_id);
+            try self.symbols.getMembers(container_id).append(self._gpa, symbol_id);
         } else {
-            try self.symbolTable().addExport(self._gpa, symbol_id, container_id);
+            try self.symbols.getExports(container_id).append(self._gpa, symbol_id);
         }
     }
 
@@ -1785,8 +1791,8 @@ fn declareMemberSymbol(
     const member_symbol_id = try self.declareSymbol(options);
 
     const container_symbol_id = self.currentContainerSymbolUnwrap();
-    assert(!self.symbols.get(container_symbol_id).flags.s_member);
-    try self.symbols.addMember(self._gpa, member_symbol_id, container_symbol_id);
+    assert(!self.symbols.symbols.items(.flags)[container_symbol_id.int()].s_member);
+    try self.symbols.getMembers(container_symbol_id).append(self._gpa, member_symbol_id);
 }
 
 /// Declare a symbol in the current scope. Symbols created this way are not
@@ -1879,13 +1885,13 @@ fn resolveReferencesInCurrentScope(
     //
     const curr = self._unresolved_references.curr();
     const parent = self._unresolved_references.parent();
-    const names = self.symbolTable().symbols.items(.name);
-    const flags = self.symbolTable().symbols.items(.flags);
+    const names = self.symbols.symbols.items(.name);
+    const flags = self.symbols.symbols.items(.flags);
     const bindings: []const Symbol.Id = self.scopes.getBindings(self.currentScope());
-    var references = self.symbolTable().references;
+    var references = self.symbols.references;
     const ref_names: []const []const u8 = references.items(.identifier);
-    const ref_symbols: []Symbol.Id.Optional = self.symbolTable().references.items(.symbol);
-    const symbol_refs = self.symbolTable().symbols.items(.references);
+    const ref_symbols: []Symbol.Id.Optional = self.symbols.references.items(.symbol);
+    const symbol_refs = self.symbols.symbols.items(.references);
 
     const resolved_map = try stack.alloc(bool, curr.items.len);
     var num_resolved: usize = 0;
@@ -1997,16 +2003,6 @@ inline fn AST(self: *const Builder) *const Ast {
     return &self.parse.ast;
 }
 
-/// Shorthand for getting the symbol table.
-inline fn symbolTable(self: *Builder) *Symbol.Table {
-    return &self.symbols;
-}
-
-/// Shorthand for getting the scope tree.
-inline fn scopeTree(self: *Builder) *Scope.Tree.Draft {
-    return &self.scopes;
-}
-
 inline fn links(self: *Builder) *NodeLinks {
     return &self.node_links;
 }
@@ -2069,7 +2065,7 @@ fn resolvePendingCalls(self: *Builder, c: *Cfg.Builder) Allocator.Error!void {
 
 /// Whether a symbol is a function whose return type is syntactically `noreturn`.
 fn isNoreturnFn(self: *Builder, symbol_id: Symbol.Id) bool {
-    const symbols = self.symbolTable().symbols;
+    const symbols = self.symbols.symbols;
     if (!symbols.items(.flags)[symbol_id.int()].s_fn) return false;
     const decl = symbols.items(.decl)[symbol_id.int()];
 

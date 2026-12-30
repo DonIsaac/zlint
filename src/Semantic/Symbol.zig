@@ -143,6 +143,8 @@ pub const Flags = packed struct(u16) {
     pub const jsonStringify = BitflagsMixin.jsonStringify;
 };
 
+pub const List = std.MultiArrayList(Symbol);
+
 /// Stores symbols created and referenced within a Zig program.
 ///
 /// ## Members and Exports
@@ -168,65 +170,13 @@ pub const Table = struct {
     /// Indexed by symbol id.
     ///
     /// Do not write to this list directly.
-    symbols: std.MultiArrayList(Symbol),
-    references: std.MultiArrayList(Reference),
-    unresolved_references: std.ArrayList(Reference.Id),
-
-    pub const empty: Table = .{
-        .symbols = .empty,
-        .references = .empty,
-        .unresolved_references = .empty,
-    };
+    symbols: Symbol.List.Slice,
+    references: std.MultiArrayList(Reference).Slice,
+    unresolved_references: []const Reference.Id,
 
     /// Get a symbol from the table.
     pub inline fn get(self: *const Symbol.Table, id: Symbol.Id) *const Symbol {
         return &self.symbols.get(id.into(usize));
-    }
-
-    pub fn addSymbol(
-        self: *Symbol.Table,
-        alloc: Allocator,
-        declaration_node: Node.Index,
-        name: ?[]const u8,
-        debug_name: ?[]const u8,
-        token: ?ast.TokenIndex,
-        scope_id: Scope.Id,
-        visibility: Symbol.Visibility,
-        flags: Symbol.Flags,
-    ) Allocator.Error!Symbol.Id {
-        assert(self.symbols.len < Symbol.Id.max.int());
-
-        // const id: Symbol.Id = @intCast(self.symbols.len).into();
-        const id = Id.from(self.symbols.len);
-        const symbol = Symbol{
-            .name = name orelse "",
-            .debug_name = debug_name orelse "",
-            .token = ast.MaybeTokenId.new(token),
-            // .ty = ty,
-            .id = id,
-            .scope = scope_id,
-            .visibility = visibility,
-            .flags = flags,
-            .decl = declaration_node,
-        };
-
-        try self.symbols.append(alloc, symbol);
-
-        return id;
-    }
-
-    pub fn addReference(
-        self: *Symbol.Table,
-        alloc: Allocator,
-        reference: Reference,
-    ) Allocator.Error!Reference.Id {
-        const ref_id = Reference.Id.from(self.references.len);
-        try self.references.append(alloc, reference);
-        if (reference.symbol.unwrap()) |symbol_id| {
-            try self.symbols.items(.references)[symbol_id.into(usize)].append(alloc, ref_id);
-        }
-
-        return ref_id;
     }
 
     pub fn getReference(
@@ -242,35 +192,13 @@ pub const Table = struct {
     ) []const Reference.Id {
         return self.symbols.items(.references)[symbol_id.int()].items;
     }
-    pub fn getReferencesMut(
-        self: *Symbol.Table,
-        symbol_id: Symbol.Id,
-    ) *std.ArrayListUnmanaged(Reference.Id) {
-        return &self.symbols.items(.references)[symbol_id.int()];
-    }
 
     pub inline fn getMembers(self: *const Symbol.Table, container: Symbol.Id) *const SymbolIdList {
         return &self.symbols.items(.members)[container.int()];
     }
 
-    pub inline fn getMembersMut(self: *Symbol.Table, container: Symbol.Id) *SymbolIdList {
-        return &self.symbols.items(.members)[container.int()];
-    }
-
-    pub fn addMember(self: *Symbol.Table, alloc: Allocator, member: Symbol.Id, container: Symbol.Id) Allocator.Error!void {
-        try self.getMembersMut(container).append(alloc, member);
-    }
-
     pub inline fn getExports(self: *const Symbol.Table, container: Symbol.Id) *const SymbolIdList {
         return &self.symbols.items(.exports)[container.int()];
-    }
-
-    pub inline fn getExportsMut(self: *Symbol.Table, container: Symbol.Id) *SymbolIdList {
-        return &self.symbols.items(.exports)[container.int()];
-    }
-
-    pub inline fn addExport(self: *Symbol.Table, alloc: Allocator, member: Symbol.Id, container: Symbol.Id) Allocator.Error!void {
-        try self.getExportsMut(container).append(alloc, member);
     }
 
     /// Look for a symbol bound to the given identifier. Mostly used for
@@ -303,20 +231,125 @@ pub const Table = struct {
 
     pub fn deinit(self: *Symbol.Table, alloc: Allocator) void {
         {
+            const members = self.symbols.items(.members);
+            const exports = self.symbols.items(.exports);
+            const references = self.symbols.items(.references);
+
             var i: Id.Repr = 0;
             const len: Id.Repr = @intCast(self.symbols.len);
+            assert(members.len == len and exports.len == len and references.len == len);
             while (i < len) {
-                const id = Id.from(i);
-                self.getMembersMut(id).deinit(alloc);
-                self.getExportsMut(id).deinit(alloc);
-                self.getReferencesMut(id).deinit(alloc);
+                members[i].deinit(alloc);
+                exports[i].deinit(alloc);
+                references[i].deinit(alloc);
                 i += 1;
             }
         }
         self.symbols.deinit(alloc);
         self.references.deinit(alloc);
-        self.unresolved_references.deinit(alloc);
+        alloc.free(self.unresolved_references);
+        self.* = undefined;
     }
+
+    pub const Draft = struct {
+        /// Indexed by symbol id.
+        ///
+        /// Do not write to this list directly.
+        symbols: Symbol.List,
+        references: std.MultiArrayList(Reference),
+        unresolved_references: std.ArrayList(Reference.Id),
+
+        pub const init: Draft = .{
+            .symbols = .empty,
+            .references = .empty,
+            .unresolved_references = .empty,
+        };
+
+        pub fn getMembers(self: *Draft, container: Symbol.Id) *SymbolIdList {
+            return &self.symbols.items(.members)[container.int()];
+        }
+
+        pub fn getExports(self: *Draft, container: Symbol.Id) *SymbolIdList {
+            return &self.symbols.items(.exports)[container.int()];
+        }
+
+        pub fn addSymbol(
+            self: *Draft,
+            alloc: Allocator,
+            declaration_node: Node.Index,
+            name: ?[]const u8,
+            debug_name: ?[]const u8,
+            token: ?ast.TokenIndex,
+            scope_id: Scope.Id,
+            visibility: Symbol.Visibility,
+            flags: Symbol.Flags,
+        ) Allocator.Error!Symbol.Id {
+            assert(self.symbols.len < Symbol.Id.max.int());
+
+            // const id: Symbol.Id = @intCast(self.symbols.len).into();
+            const id = Id.from(self.symbols.len);
+            const symbol = Symbol{
+                .name = name orelse "",
+                .debug_name = debug_name orelse "",
+                .token = ast.MaybeTokenId.new(token),
+                // .ty = ty,
+                .id = id,
+                .scope = scope_id,
+                .visibility = visibility,
+                .flags = flags,
+                .decl = declaration_node,
+            };
+
+            try self.symbols.append(alloc, symbol);
+
+            return id;
+        }
+
+        pub fn addReference(
+            self: *Draft,
+            alloc: Allocator,
+            reference: Reference,
+        ) Allocator.Error!Reference.Id {
+            const ref_id = Reference.Id.from(self.references.len);
+            try self.references.append(alloc, reference);
+            if (reference.symbol.unwrap()) |symbol_id| {
+                try self.symbols.items(.references)[symbol_id.into(usize)].append(alloc, ref_id);
+            }
+
+            return ref_id;
+        }
+
+        pub fn finalize(self: *Draft, gpa: Allocator) Allocator.Error!Symbol.Table {
+            const unresolved_references = try self.unresolved_references.toOwnedSlice(gpa);
+            return .{
+                .symbols = self.symbols.toOwnedSlice(),
+                .unresolved_references = unresolved_references,
+                .references = self.references.toOwnedSlice(),
+            };
+        }
+
+        pub fn deinit(self: *Draft, alloc: Allocator) void {
+            {
+                var symbols = self.symbols.slice();
+                const members = symbols.items(.members);
+                const exports = symbols.items(.exports);
+                const references = symbols.items(.references);
+
+                var i: Id.Repr = 0;
+                const len: Id.Repr = @intCast(self.symbols.len);
+                assert(members.len == len and exports.len == len and references.len == len);
+                while (i < len) {
+                    members[i].deinit(alloc);
+                    exports[i].deinit(alloc);
+                    references[i].deinit(alloc);
+                    i += 1;
+                }
+            }
+            self.symbols.deinit(alloc);
+            self.references.deinit(alloc);
+            self.unresolved_references.deinit(alloc);
+        }
+    };
 };
 
 pub const Iterator = struct {
@@ -368,11 +401,14 @@ test "Symbol.Table.iter()" {
     const a = std.testing.allocator;
     const expectEqual = std.testing.expectEqual;
 
-    var table: Symbol.Table = .empty;
-    defer table.deinit(a);
+    var draft: Symbol.Table.Draft = .init;
+    defer draft.deinit(a);
 
-    _ = try table.addSymbol(a, @fromBackingInt(1), "a", null, null, Scope.Id.new(0), .public, .{});
-    _ = try table.addSymbol(a, @fromBackingInt(1), "b", null, null, Scope.Id.new(1), .public, .{});
+    _ = try draft.addSymbol(a, @fromBackingInt(1), "a", null, null, Scope.Id.new(0), .public, .{});
+    _ = try draft.addSymbol(a, @fromBackingInt(1), "b", null, null, Scope.Id.new(1), .public, .{});
+
+    var table = try draft.finalize(a);
+    defer table.deinit(a);
     try expectEqual(2, table.symbols.len);
 
     var iter = table.iter();

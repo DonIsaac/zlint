@@ -148,7 +148,7 @@ fn missingInvalidationDiagnostic(ctx: *LinterContext, fn_name: TokenIndex, param
 }
 
 pub fn runOnSymbol(self: *const DeinitConvention, symbol: Symbol.Id, ctx: *LinterContext) void {
-    const symbols = ctx.symbols().symbols.slice();
+    const symbols = ctx.symbols().symbols;
     const flags: Symbol.Flags = symbols.items(.flags)[symbol.int()];
     if (!flags.s_fn or flags.s_extern) return;
 

@@ -193,7 +193,7 @@ pub fn runOnNode(self: *const UnsafeUndefined, wrapper: NodeWrapper, ctx: *Linte
 
     const main_token = ast.nodeMainToken(wrapper.idx);
     if (ctx.links().symbols.get(main_token)) |symbol_id| {
-        const symbols = ctx.symbols().symbols.slice();
+        const symbols = ctx.symbols().symbols;
         const id = symbol_id.into(usize);
         const flags: Symbol.Flags = symbols.items(.flags)[id];
         // check if this is an enum, union (etc) member named `undefined`
