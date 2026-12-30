@@ -593,10 +593,12 @@
             "title": "sort-imports config",
             "properties": {
                 "sort_by": {
-                    "$ref": "#/definitions/linter.rules.sort_imports.SortBy"
+                    "$ref": "#/definitions/linter.rules.sort_imports.SortBy",
+                    "default": "specifier"
                 },
                 "newlines_between": {
-                    "$ref": "#/definitions/linter.rules.sort_imports.NewlinesBetween"
+                    "$ref": "#/definitions/linter.rules.sort_imports.NewlinesBetween",
+                    "default": "ignore"
                 }
             }
         },

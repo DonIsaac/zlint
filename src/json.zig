@@ -631,10 +631,16 @@ pub const Schema = union(enum) {
 
 fn toValueT(T: type, value: T, ctx: *Schema.Context) Allocator.Error!?Value {
     const info = @typeInfo(T);
+    // Types with custom parsing may not look like their Zig layout in JSON.
+    switch (info) {
+        .@"struct", .@"enum" => if (@hasDecl(T, "jsonParse")) return null,
+        else => {},
+    }
     return switch (info) {
         .comptime_int, .int => Value{ .integer = value },
         .comptime_float, .float => Value{ .float = value },
         .bool => Value{ .bool = value },
+        .@"enum" => Value{ .string = @tagName(value) },
         .null => Value{ .null = .{} },
         .@"struct" => |s| obj: {
             var obj = try ctx.objectSized(s.field_names.len);
@@ -690,4 +696,18 @@ test {
     const root = try ctx.genSchema(Config);
 
     _ = try ctx.toJson(root);
+}
+
+test "Schema.Context.toValue enums" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var ctx = Schema.Context.init(arena.allocator());
+
+    const Plain = enum { foo, bar };
+    const value = (try ctx.toValue(Plain.bar)).?;
+    try std.testing.expectEqualStrings("bar", value.string);
+
+    const Severity = @import("Error.zig").Severity;
+    try std.testing.expectEqual(null, try ctx.toValue(Severity.err));
+    try std.testing.expectEqual(null, try ctx.toValue(struct { severity: Severity }{ .severity = .err }));
 }

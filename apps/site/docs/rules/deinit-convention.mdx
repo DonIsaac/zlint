@@ -84,5 +84,17 @@ const Bar = struct {
 
 This rule accepts the following options:
 
-- require_invalidation: boolean
-- names: array
+### `require_invalidation`
+
+- type: `boolean`
+- default: `false`
+
+Report destructors that cannot invalidate `self` because they take it by
+value or by const pointer.
+
+### `names`
+
+- type: `string[]`
+- default: `["deinit"]`
+
+Functions with these names are considered destructors.
