@@ -164,7 +164,7 @@ fn printScope(self: *SemanticPrinter, scope: *const Semantic.Scope) !void {
         try p.pPropName("bindings");
         try p.pushObject();
         defer p.popIndent();
-        for (scopes.bindings.items[scope.id.int()].items) |id| {
+        for (scopes.bindings[scope.id.int()].items) |id| {
             const i = id.int();
             var name = bound_names[i];
             if (name.len == 0) {
@@ -174,7 +174,7 @@ fn printScope(self: *SemanticPrinter, scope: *const Semantic.Scope) !void {
         }
     }
 
-    const children = &scopes.children.items[scope.id.int()];
+    const children = &scopes.children[scope.id.int()];
     if (children.items.len == 0) {
         try p.pPropName("children");
         try p.writer.print("[]", .{});
