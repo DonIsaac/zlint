@@ -5,14 +5,15 @@
 
 const std = @import("std");
 const io = std.Io;
-const gen = @import("./gen_utils.zig");
 const zlint = @import("zlint");
+const gen = @import("./gen_utils.zig");
 const log = std.log;
 const mem = std.mem;
 const path = std.fs.path;
 
 const Allocator = mem.Allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;
+const Ast = std.zig.Ast;
 const Schema = zlint.json.Schema;
 
 const panic = std.debug.panic;
@@ -37,6 +38,8 @@ const Context = struct {
     ctx: *Schema.Context,
     schemas: *gen.SchemaMap,
     writer: *io.Writer,
+    /// AST of the rule being rendered.
+    ast: *const Ast,
     depth: u32 = 0,
 };
 
@@ -57,6 +60,8 @@ pub fn main(init: std.process.Init) !void {
         .schemas = schema_map,
         // safety: initialized when rendering a rule's docs, not used before.
         .writer = undefined,
+        // safety: same as `writer`.
+        .ast = undefined,
     };
 
     // rules are found using relative paths from the root directory. This check
@@ -79,6 +84,14 @@ pub fn main(init: std.process.Init) !void {
         );
         if (rule_docs.len == 0) panic("No docs found for rule '{s}'.", .{rule.meta.name});
         defer alloc.free(rule_docs);
+
+        var ast = try Ast.parse(alloc, source, .{});
+        defer ast.deinit(alloc);
+        if (ast.errors.len > 0) panic("Rule '{s}' has syntax errors.", .{rule.meta.name});
+        ctx.ast = &ast;
+        // safety: no longer valid once ast is freed
+        defer ctx.ast = undefined;
+
         try generateDocFile(&ctx, rule, rule_docs);
     }
 
@@ -155,7 +168,7 @@ fn renderConfigSection(ctx: *Context, rule: gen.RuleInfo) !void {
         }
     }
 
-    try ctx.writer.writeAll("## Configuration\n");
+    try ctx.writer.writeAll("## Configuration\n\n");
     const schema_ = schema orelse {
         return ctx.writer.writeAll("This rule has no configuration.\n");
     };
@@ -178,9 +191,78 @@ fn renderConfigSection(ctx: *Context, rule: gen.RuleInfo) !void {
     }
 }
 
-fn renderObjectProperty(ctx: *Context, name: []const u8, value: *const Schema, required: bool) !void {
+fn renderObjectProperty(ctx: *Context, name: []const u8, value: *Schema, required: bool) !void {
     // TODO: render value and other stuff
-    try ctx.writer.print("- {s}: {s}\n", .{ name, @tagName(std.meta.activeTag(value.*)) });
+    var w = ctx.writer;
+    try w.print("### `{s}`\n", .{name});
+
+    try w.writeAll("- type: `");
+    try renderType(ctx, value);
+    try w.writeAll("`\n");
+    const common = value.common();
+    if (common.default) |default| {
+        try w.print("- default: `{f}`\n", .{std.json.fmt(default, .{})});
+    }
+    try w.writeByte('\n');
+
+    try renderFieldDocs(ctx, name);
     _ = required;
-    // @panic("todo");
+}
+
+/// Render the doc comment on a rule's config field, if it has one.
+fn renderFieldDocs(ctx: *Context, name: []const u8) !void {
+    const ast = ctx.ast;
+    for (ast.rootDecls()) |node| {
+        const field = ast.fullContainerField(node) orelse continue;
+        const token = ast.tokenSlice(field.ast.main_token);
+        const field_name = if (mem.startsWith(u8, token, "@\"")) token[2 .. token.len - 1] else token;
+        if (!mem.eql(u8, field_name, name)) continue;
+
+        const end = field.firstToken();
+        var tok = end;
+        while (tok > 0 and ast.tokenTag(tok - 1) == .doc_comment) tok -= 1;
+        while (tok < end) : (tok += 1) {
+            const line = mem.trimEnd(u8, ast.tokenSlice(tok)["///".len..], " \r");
+            try ctx.writer.writeAll(if (mem.startsWith(u8, line, " ")) line[1..] else line);
+            try ctx.writer.writeByte('\n');
+        }
+        try ctx.writer.writeByte('\n');
+        return;
+    }
+    panic("Could not find config field '{s}' in rule source.", .{name});
+}
+
+fn renderType(ctx: *Context, value: *const Schema) !void {
+    var w = ctx.writer;
+    switch (value.*) {
+        .@"$ref" => |ref| return renderType(ctx, ref.resolve(ctx.ctx).?),
+        .array => |arr| {
+            const items = arr.items orelse return renderTypeSimple(w, value);
+            const resolved = switch (items.*) {
+                .@"$ref" => |ref| ref.resolve(ctx.ctx).?,
+                else => items,
+            };
+            const needs_parens = switch (resolved.*) {
+                .object, .@"enum" => true,
+                else => false,
+            };
+            if (needs_parens) try w.writeByte('(');
+            try renderType(ctx, resolved);
+            if (needs_parens) try w.writeByte(')');
+            try w.writeAll("[]");
+        },
+        .@"enum" => |e| {
+            var first = true;
+            for (e.@"enum") |item| {
+                if (!first) try w.writeAll(" | ") else first = false;
+                try w.print("\"{s}\"", .{item});
+            }
+        },
+        else => try renderTypeSimple(w, value),
+    }
+}
+
+fn renderTypeSimple(w: *io.Writer, schema: *const Schema) !void {
+    const tag_name = @tagName(std.meta.activeTag(schema.*));
+    try w.print("{s}", .{tag_name});
 }
